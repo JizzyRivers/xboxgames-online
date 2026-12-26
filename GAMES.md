@@ -2,7 +2,7 @@
 
 | game | title id | players | how | where | state |
 |---|---|---|---|---|---|
-| timesplitters: future perfect | `45410066` | 2, story co-op | lockstep | TSFP-Online, repo not public yet | first level done on a real xbox, the rest is bein tested |
+| timesplitters: future perfect | `45410066` | 2, story co-op | lockstep | [TSFP-Online](https://github.com/JizzyRivers/TSFP-Online) | first level done on a real xbox, explosions n all. level 2 on a real one is next |
 | gauntlet: dark legacy | - | up to 4 | not decided | nowhere yet | wishlist, see below |
 
 big props to [nrgst183](https://github.com/nrgst183) for the [timesplitters fp xbox decomp](https://github.com/nrgst183/timesplitters-fp-xbox-decomp). thats what makes the first one possible, go star it

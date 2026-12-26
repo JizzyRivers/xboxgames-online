@@ -2,7 +2,7 @@
 
 online play for og xbox games that never had it, or only had system link. one library, one relay, every game plugs into the same thing
 
-the idea: somebody decomps a game, we bolt this on, two xboxes on two different couches play the campaign together. first one in is timesplitters future perfect story co-op (repo not public yet, built on [nrgst183s decomp](https://github.com/nrgst183/timesplitters-fp-xbox-decomp), go star it), whole first level played on a real xbox with an xemu on the other end, 41,603 updates, zero drift
+the idea: somebody decomps a game, we bolt this on, two xboxes on two different couches play the campaign together. first one in is [timesplitters future perfect story co-op](https://github.com/JizzyRivers/TSFP-Online) (built on [nrgst183s decomp](https://github.com/nrgst183/timesplitters-fp-xbox-decomp), go star it), whole first level played on a real xbox with an xemu on the other end, 41,603 updates, zero drift
 
 ## whats in here
 
