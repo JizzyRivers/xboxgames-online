@@ -1,0 +1,7 @@
+out/
+*.xbe
+*.iso
+*.obj
+*.exe
+__pycache__/
+node_modules/

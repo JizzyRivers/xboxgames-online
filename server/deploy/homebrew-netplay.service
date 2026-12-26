@@ -1,0 +1,25 @@
+[Unit]
+Description=Xbox netplay server (introduces consoles, relays when it must)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+Environment=NETPLAY_PORT=7475
+Environment=NETPLAY_STATUS_PORT=7476
+# Only the games in this file ({ "<title ID, 8 hex digits>": "Name" }):
+#Environment=NETPLAY_TITLES=/opt/homebrew-netplay/titles.json
+ExecStart=/opt/homebrew-netplay/node --max-old-space-size=64 /opt/homebrew-netplay/server.js
+Restart=always
+RestartSec=2
+# For limits of your own machine: systemctl edit homebrew-netplay
+MemoryMax=256M
+LimitNOFILE=1024
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+out/
+bin/
+*.obj
+*.iso
+*.exe
+*.lib
+*.d
+main.exe
