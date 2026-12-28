@@ -9,6 +9,7 @@ the idea: somebody decomps a game, we bolt this on, two xboxes on two different 
 | folder | what it does |
 |---|---|
 | `client/` | the c library. room codes, encryption, direct connection, relay fallback, lockstep |
+| `client/link.c` | link an xbox to an xboxhomebrew.store account once, every game uses it |
 | `game/` | same library squished into one file for the xbox sdk's own ancient compiler, plus the xbox socket stuff n direct play |
 | `server/` | the relay. one node file, no npm install, no dependencies |
 | `test/` | real clients beating on real servers over a bad network. runs on every push |
@@ -16,6 +17,7 @@ the idea: somebody decomps a game, we bolt this on, two xboxes on two different 
 - [GAMES.md](GAMES.md) which games, n how to add urs
 - [SELF-HOSTING.md](SELF-HOSTING.md) run ur own relay, its like 2 commands
 - [INTEGRATING.md](INTEGRATING.md) the boring exact version for whoever is wiring it into a game
+- [LINKING.md](LINKING.md) link an xbox to an account, so custom maps n such are urs
 - [PROTOCOL.md](PROTOCOL.md) every byte on the wire, n what it does n dont protect
 
 ## how two xboxes find each other

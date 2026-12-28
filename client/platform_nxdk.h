@@ -142,7 +142,7 @@ static int nxdk_receive(void *user, np_address *from, void *buffer, int capacity
 }
 
 /* Fills in the platform and this console's own address. */
-static int nxdk_open(nxdk_net *net, np_config *config)
+__attribute__((unused)) static int nxdk_open(nxdk_net *net, np_config *config)
 {
 	struct sockaddr_in address;
 	socklen_t length = sizeof(address);
@@ -168,7 +168,7 @@ static int nxdk_open(nxdk_net *net, np_config *config)
 	return 1;
 }
 
-static void nxdk_close(nxdk_net *net)
+__attribute__((unused)) static void nxdk_close(nxdk_net *net)
 {
 	lwip_close(net->socket);
 	net->socket = -1;
