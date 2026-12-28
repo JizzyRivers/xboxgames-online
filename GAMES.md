@@ -2,7 +2,7 @@
 
 | game | title id | players | how | where | state |
 |---|---|---|---|---|---|
-| timesplitters: future perfect | `45410066` | 2, story co-op | lockstep | [TSFP-Online](https://github.com/JizzyRivers/TSFP-Online) | first level done on a real xbox, explosions n all. level 2 on a real one is next |
+| timesplitters: future perfect | `45410066` | 2, story co-op | lockstep | [timesplitters-dx](https://github.com/JizzyRivers/timesplitters-dx) | first level done on a real xbox, explosions n all. level 2 on a real one is next |
 | gauntlet: dark legacy | - | up to 4 | not decided | nowhere yet | wishlist, see below |
 
 big props to [nrgst183](https://github.com/nrgst183) for the [timesplitters fp xbox decomp](https://github.com/nrgst183/timesplitters-fp-xbox-decomp). thats what makes the first one possible, go star it
@@ -10,7 +10,7 @@ big props to [nrgst183](https://github.com/nrgst183) for the [timesplitters fp x
 ## how the repos fit together
 
 - **this repo** is the stuff every game shares: library, relay, protocol, docs. nothin in here knows what a timesplitter is
-- **every game gets its own repo**, named like `TSFP-Online`. menus, hooks, patches n game bugs live there
+- **every game gets its own repo**, named like `timesplitters-dx`. menus, hooks, patches n game bugs live there
 - a game repo carries this one as a git submodule in `netplay/`, pinned to a **tag**. so a change here cant break a game that was workin, u move the tag when ur ready
 
 why not one giant repo: every game has a different decomp, different build tools, different licence situation n different people workin on it. n a relay owner dont wanna download 5 games to run one node file
