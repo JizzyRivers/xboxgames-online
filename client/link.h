@@ -46,9 +46,15 @@ typedef struct link_try
 
 enum { LINK_BAD = -1, LINK_WAITING, LINK_DONE };
 
+/* The name its owner gave this Xbox, as games with system link know it: out of
+the whole of LINK_NAMES, in UTF-8. 0 if it has none (no such file, or empty) */
+#define LINK_NAMES "E:\\UDATA\\NICKNAME.XBN"
+#define LINK_NAMES_SIZE 3400
+int link_name(const uint8_t *file, int file_size, char *name, int size);
+
 /* random: 32 bytes from a cryptographic source, wiped here. store: the
 store's public key, 32 bytes. name: what to call this console. text: what to
-send, 100 bytes are enough */
+send, 168 bytes are enough */
 void link_ask(link_try *link, uint8_t *random, const uint8_t *store, const char *name, char *text, int size);
 /* the answer to that: 1 and link->code is there, or 0 */
 int link_answer(link_try *link, const char *text);

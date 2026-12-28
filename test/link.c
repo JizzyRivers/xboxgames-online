@@ -59,6 +59,29 @@ int main(int count, char **args)
 		return 6;
 	link_sign(&account, "tsfp upload", "c35020473aed1b4642cd726cad727b63fff2824ad68cedd7ffb73c7cbd890479", sign);
 	printf("linked %s %s %s\n", account.id, account.user, sign);
+	/* a file of names like the Xbox writes it: "Zoë's Xbox", and none */
+	{
+		static uint8_t names[LINK_NAMES_SIZE];
+		static const char *const letters = "Zo\xEB's Xbox";
+		char name[97];
+
+		if (link_name(names, sizeof(names), name, sizeof(name)))
+			return 9;
+		for (i = 0; letters[i]; i++)
+			names[4 + i * 2] = (uint8_t)letters[i];
+		if (!link_name(names, sizeof(names), name, sizeof(name)) || strcmp(name, "Zo\xC3\xAB's Xbox") ||
+			link_name(names, 100, name, sizeof(name)))
+			return 10;
+		/* the longest there is, all of it three bytes a letter, and too little room */
+		memset(names, 0x30, sizeof(names));
+		if (!link_name(names, sizeof(names), name, sizeof(name)) || strlen(name) != 96 ||
+			!link_name(names, sizeof(names), name, 11) || strlen(name) != 9)
+			return 11;
+		memset(random, 7, 32);
+		link_ask(&try, random, store, "\xE3\x80\xB0\xE3\x80\xB0", text, 70);
+		if (strlen(text) != 68 && strlen(text) != 65)
+			return 12;
+	}
 	/* the numbers in the store's own TSFP-MAPS.md */
 	if (!link_typed(&account, "pfny-766L-9Q2G-VDZG-JXHJ"))
 		return 7;

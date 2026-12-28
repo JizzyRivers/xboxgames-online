@@ -59,6 +59,42 @@ static int sealed(const link_try *link, const char *text)
 	return wrong ? 0 : length - 65;
 }
 
+/* 50 of these, the one used last first: the title id of the game it was typed
+in, then 32 UTF-16 letters. Unused ones are zeros */
+int link_name(const uint8_t *file, int file_size, char *name, int size)
+{
+	int i, at = 0, spaces = 1;
+	unsigned c;
+
+	name[0] = 0;
+	if (file_size != LINK_NAMES_SIZE)
+		return 0;
+	for (i = 4; i < 68 && at < size - 3; i += 2)
+	{
+		c = file[i] | (unsigned)file[i + 1] << 8;
+		if (!c)
+			break;
+		if (c < ' ' || (c >= 0x7F && c < 0xA0) || c >= 0xD800)
+			continue;	/* not a letter, or half of one */
+		spaces &= c == ' ';
+		if (c < 0x80)
+			name[at++] = (char)c;
+		else if (c < 0x800)
+		{
+			name[at++] = (char)(0xC0 | c >> 6);
+			name[at++] = (char)(0x80 | (c & 63));
+		}
+		else
+		{
+			name[at++] = (char)(0xE0 | c >> 12);
+			name[at++] = (char)(0x80 | (c >> 6 & 63));
+			name[at++] = (char)(0x80 | (c & 63));
+		}
+	}
+	name[spaces ? 0 : at] = 0;
+	return !spaces;
+}
+
 void link_ask(link_try *link, uint8_t *random, const uint8_t *store, const char *name, char *text, int size)
 {
 	crypto_blake2b_ctx hash;
@@ -89,8 +125,16 @@ void link_ask(link_try *link, uint8_t *random, const uint8_t *store, const char 
 	to_hex(text, mine, 32);
 	at = 64;
 	text[at++] = '\t';
-	for (i = 0; name[i] && i < 30 && at < size - 1; i++)
+	for (i = 0; name[i] && i < 96 && at < size - 1; i++)
 		text[at++] = (unsigned char)name[i] < ' ' ? ' ' : name[i];
+	/* never half a letter */
+	if (name[i] && (name[i] & 0xC0) == 0x80)
+	{
+		while (at > 65 && (text[at - 1] & 0xC0) == 0x80)
+			at--;
+		if (at > 65)
+			at--;
+	}
 	text[at] = 0;
 }
 

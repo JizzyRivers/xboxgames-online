@@ -16,6 +16,10 @@ one link per xbox, every game on it uses the same one. after that wat the consol
 
 wanna have the linkin itself in ur game too? `link_ask` > POST > `link_answer` > show `code` > GET every 3 secs > `link_poll` > `link_write`. proteus does exactly that, `src/linking.c`
 
+## the xbox's name
+
+every xbox can have a name, the one u typed in for system link. its in `E:\UDATA\NICKNAME.XBN`: 50 times a title id (4 bytes) + 32 utf-16 letters, last used one first, 3400 bytes. `link_name` reads it, send that w `link_ask` so ppl can tell their consoles apart on the website. no file = it never got a name
+
 ## the file
 
 ```
