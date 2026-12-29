@@ -138,6 +138,7 @@ void online_store_stop(void)
 	online_store_work.socket = INVALID_SOCKET;
 	online_store.state = SOCIAL_OFF;
 	online_store.count = online_store.asked = online_store.invites = 0;
+	online_store.unread = online_store.notes = online_store.plans = 0;
 }
 
 static void begin(void)

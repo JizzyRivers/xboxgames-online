@@ -341,7 +341,8 @@ const char *online_link_error(const char *text);
 
 SOCIAL.H
 
-Friends, who is playing what, invites, match results and achievements, with
+Friends, who is playing what, invites, match results, achievements, messages
+and game nights, with
 the account on xboxhomebrew.store that the console is linked to (link.h).
 
 No allocation, sockets or files in here: social_request writes what to POST,
@@ -365,6 +366,10 @@ extern "C" {
 #define SOCIAL_EVENTS 8
 #define SOCIAL_QUEUE 2048
 #define SOCIAL_NAME 21
+#define SOCIAL_NOTES 3        /* messages kept here: the newest that were not read */
+#define SOCIAL_NOTE 256       /* bytes of one; the store cuts a longer one at 120 letters */
+#define SOCIAL_SAY 400        /* bytes one may send */
+#define SOCIAL_PLANS 2
 #define SOCIAL_CODE 32        /* what an invite carries: a room's code */
 
 enum { SOCIAL_OFF, SOCIAL_CONNECTING, SOCIAL_ON, SOCIAL_NOT_LINKED, SOCIAL_REFUSED };
@@ -380,7 +385,10 @@ enum
 	SOCIAL_EVENT_AWARD,       /* name its id, text its title, note what for, number points */
 	SOCIAL_EVENT_MET,         /* name: somebody of that match who is no friend yet */
 	SOCIAL_EVENT_CALL,        /* name invites: see calls */
-	SOCIAL_EVENT_ASKED        /* name wants to be friends: see asks */
+	SOCIAL_EVENT_ASKED,       /* name wants to be friends: see asks */
+	/* only after social_messages */
+	SOCIAL_EVENT_NOTE,        /* name wrote: text how it starts, number its id. A voice message: was its seconds, text empty */
+	SOCIAL_EVENT_PLAN         /* a game night this player goes to: text its title, note the game, number the minutes left. Once when it is near, once when it starts (0) */
 };
 
 typedef struct social_friend
@@ -396,6 +404,18 @@ typedef struct social_invite
 	char id[9], from[SOCIAL_NAME], code[SOCIAL_CODE];
 	uint32_t at;
 } social_invite;
+
+typedef struct social_note
+{
+	int id, seconds;          /* seconds: of a voice message, which only the website plays; 0: text */
+	char from[SOCIAL_NAME], text[SOCIAL_NOTE];
+} social_note;
+
+typedef struct social_plan
+{
+	char id[17], title[96], game[64];
+	int minutes;              /* until it starts, 0: it is on */
+} social_plan;
 
 typedef struct social_event
 {
@@ -421,6 +441,10 @@ typedef struct social_client
 	int invites;
 	social_invite calls[SOCIAL_CALLS];           /* the newest last */
 
+	int unread, notes, plans;                    /* unread: all of them, also those not in here */
+	social_note note[SOCIAL_NOTES];              /* the newest last */
+	social_plan plan[SOCIAL_PLANS];              /* the next one first */
+
 	/* not for the game */
 	social_config config;
 	link_account account;
@@ -435,6 +459,9 @@ typedef struct social_client
 	int event_first, event_count;
 	char heard[8][9];
 	int heard_at;
+	int mail, noted;                             /* noted: the newest message the game was told of */
+	struct { char name[SOCIAL_NAME]; int id; } read[4];
+	int read_at;
 } social_client;
 
 /* 0 when there is no account (state SOCIAL_NOT_LINKED) or no random number */
@@ -454,6 +481,13 @@ void online_social_soon(social_client *social, uint32_t when);
 int online_social_friend_word(social_client *social, const char *word, const char *name);    /* "ask", "yes", "no", "drop" */
 int online_social_invite_friend(social_client *social, const social_friend *who, const char *code);
 void online_social_invite_done(social_client *social, const char *id);        /* taken or turned down */
+/* messages and game nights: this game can show them. Once, after social_start; without it none come */
+void online_social_messages(social_client *social);
+/* to a friend. 0: nothing in it, longer than SOCIAL_SAY, or too much is waiting. SOCIAL_EVENT_DONE says when it
+is there, SOCIAL_EVENT_ERROR why not */
+int online_social_say(social_client *social, const char *name, const char *text);
+/* the player has seen this one: it and what the same friend wrote before it are read, and leave `note` */
+int online_social_read(social_client *social, const social_note *note);
 /* 32 hex digits that all consoles of the match get alike from what they
 share, and nobody else can guess: the room's code and a number for each match */
 void online_social_match_id(char id[33], const void *shared, int size);

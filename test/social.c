@@ -45,6 +45,12 @@ int main(int argc, char **argv)
 			social_at(&social, i, rest, j);
 		else if (sscanf(line, "word %63s %63s", rest, name) == 2)
 			printf("queued %d\n", social_friend_word(&social, rest, name));
+		else if (!strcmp(line, "messages"))
+			social_messages(&social);
+		else if (sscanf(line, "say %63s %999[^\n]", name, rest) == 2)
+			printf("queued %d\n", social_say(&social, name, rest));
+		else if (sscanf(line, "read %d", &i) == 1)
+			printf("queued %d\n", i < social.notes ? social_read(&social, &social.note[i]) : -1);
 		else if (sscanf(line, "invite %63s %63s", name, rest) == 2)
 		{
 			for (i = 0; i < social.count; i++)
@@ -96,6 +102,11 @@ int main(int argc, char **argv)
 				printf("asks %s\n", social.asks[i]);
 			for (i = 0; i < social.invites; i++)
 				printf("invite %s %s\n", social.calls[i].from, social.calls[i].code);
+			printf("unread %d\n", social.unread);
+			for (i = 0; i < social.notes; i++)
+				printf("note %s %d|%s\n", social.note[i].from, social.note[i].seconds, social.note[i].text);
+			for (i = 0; i < social.plans; i++)
+				printf("plan %s|%s|%d\n", social.plan[i].title, social.plan[i].game, social.plan[i].minutes);
 			while (social_next(&social, &event))
 				printf("event %d %s|%s|%s|%d|%d\n", event.type, event.name, event.text, event.note, event.number, event.was);
 			printf("queue %d %d\n", social.queued, social.event_count);

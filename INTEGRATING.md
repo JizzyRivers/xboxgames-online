@@ -122,6 +122,24 @@ room code, match results. `game/online_store.c` is its connection on an Xbox.
   result a sure one.
 - A console that is not linked never opens a connection for this.
 
+Messages and game nights come only to a game that says it can show them:
+
+- `social_messages` once after `social_start` (`online_social_messages` after
+  each `online_store_start`).
+- `unread` is how many wait, `note` the newest of them. `SOCIAL_EVENT_NOTE`
+  comes once for each, and again for those still unread when the game starts.
+- `social_read` when the player has really seen one, not when it arrives: the
+  friend sees "seen" on the website.
+- `social_say` answers, with whatever the game has for typing: a keyboard on the
+  screen, or a few ready lines. Friends only, 400 bytes at most, text in UTF-8.
+  When a restart of the store comes just between sending and its answer, a
+  message can arrive twice.
+- A voice message is only its length here; the website plays it.
+- `plan` has the game nights this player said yes to, from an hour before.
+  `SOCIAL_EVENT_PLAN` comes when one is near, and when it starts.
+- What people write has any letter there is: draw something for those the game's
+  font does not have.
+
 `test/social.test.js` needs the store's folder in `STORE`, and is left out without.
 
 ## A dedicated server

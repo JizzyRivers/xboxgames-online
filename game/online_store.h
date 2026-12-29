@@ -18,7 +18,9 @@ The game mounts E: before online_store_start, for LINK_FILE. */
 extern "C" {
 #endif
 
-/* friends, asks, invites and state are for reading; the rest by online_social_... */
+/* friends, asks, invites, notes, plans and state are for reading; the rest by
+online_social_... For messages and game nights call online_social_messages
+after each online_store_start */
 extern social_client online_store;
 
 /* game: the store's name for it, version: of the build; both kept, not copied.

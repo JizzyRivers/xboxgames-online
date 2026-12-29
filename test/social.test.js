@@ -43,6 +43,13 @@ test('social.c and the store', { skip }, async t => {
   const load = f => import(pathToFileURL(join(STORE, 'src/services', f)).href);
   const { AccountService } = await load('AccountService.js'), { SocialService } = await load('SocialService.js');
   const accounts = new AccountService(dir), clock = { t: Date.UTC(2027, 0, 1) }, social = new SocialService(dir, accounts, () => clock.t), c = {}, user = {};
+  // (a store from before there were messages: the rest is still tested)
+  const chatty = existsSync(join(STORE, 'src/services/MessageService.js'));
+  if (chatty) {
+    const { MessageService } = await load('MessageService.js'), { EventService } = await load('EventService.js');
+    social.messages = new MessageService(dir, social, () => clock.t);
+    social.events = new EventService(dir, social, () => clock.t);
+  }
   for (const [i, n] of ['ann', 'bob'].entries()) {
     user[n] = await accounts.create({ username: n, password: 'correct horse battery' });
     c[n] = new Console(social, accounts.addKey(user[n], 'Xbox').code, i + 7);
@@ -97,6 +104,64 @@ test('social.c and the store', { skip }, async t => {
     for (let i = 0; i < 3; i++) { await c.ann.go(); await c.ann.say('wait 60000'); }
     has(await c.ann.turn(), /^state 2$/);
     assert.equal(social.profile('ann').games[0].matches, 3);
+  });
+  await t.test('messages: only for a game that asks, told once, read, answered', { skip: !chatty && 'this store has no messages' }, async () => {
+    const { ann, bob } = user, events = l => l.filter(x => /^event 9 /.test(x));
+    await c.ann.turn(); await c.bob.turn();
+    social.messages.text(ann.id, 'bob', 'hello \u00e9 there');
+    assert.ok(!(await c.bob.turn()).some(l => /^(note|unread [^0])/.test(l)));
+    await c.bob.say('messages');
+    const seen = await c.bob.turn();
+    has(seen, /^unread 1$/); has(seen, /^note ann 0\|hello \u00e9 there$/); assert.equal(events(seen).length, 1);
+    assert.equal(events(await c.bob.turn()).length, 0, 'told once');
+    assert.equal(social.messages.unread(bob.id), 1, 'nobody has looked yet');
+    // read while an answer from before is on its way: it does not come back
+    await c.bob.say('wait 16000');
+    const [, , hex] = (await c.bob.say('request'))[0].split(' '), late = social.turn(Buffer.from(hex, 'hex').toString());
+    assert.deepEqual(await c.bob.say('read 0'), ['queued 1']);
+    await c.bob.say('answer 200 ' + Buffer.from(late).toString('hex'));
+    const after = await c.bob.show();
+    has(after, /^unread 0$/); assert.ok(!after.some(l => /^(note|event 9)/.test(l)), after.join('\n'));
+    await c.bob.turn();
+    assert.equal(social.messages.unread(bob.id), 0);
+    assert.deepEqual([await c.bob.say('say ann \u0001'), await c.bob.say('say ann ' + 'x'.repeat(401)), await c.bob.say('say ann on my\tway \u{1F600}')], [['queued 0'], ['queued 0'], ['queued 1']]);
+    // the answer is lost: the same again, and it is there once
+    await c.bob.say('wait 16000'); await c.bob.go('lost'); await c.bob.say('wait 3000');
+    await c.bob.go(); has(await c.bob.show(), /^event 1 ann\|say\|sent/);
+    assert.deepEqual(social.messages.thread(ann.id, 'bob').list.map(m => m.text), ['hello \u00e9 there', 'on my way \u{1F600}']);
+    await c.bob.say('say nobody hi');
+    has(await c.bob.turn(), /^event 2 name\|Nobody here/);
+  });
+  await t.test('messages: the longest, more than fit, and a voice', { skip: !chatty && 'this store has no messages' }, async () => {
+    for (let i = 0; i < 4; i++) social.messages.text(user.ann.id, 'bob', `${i}` + '\u{1F600}'.repeat(300));
+    const { toWav, RATE } = await load('MessageService.js');
+    social.messages.voice(user.ann.id, 'bob', toWav(Buffer.alloc(RATE * 6)));
+    const seen = await c.bob.turn(), notes = seen.filter(l => /^note/.test(l));
+    has(seen, /^unread 5$/);
+    assert.deepEqual(notes.map(n => n.slice(0, 12)), ['note ann 0|2', 'note ann 0|3', 'note ann 3|']);
+    assert.match(notes[0], /^note ann 0\|2\u{1F600}{63}$/u, 'cut between two letters');
+    assert.deepEqual(await c.bob.say('read 1'), ['queued 1']);
+    has(await c.bob.show(), /^note ann 3\|$/);
+    has(await c.bob.turn(), /^unread 1$/);
+    await c.bob.say('read 0'); await c.bob.turn();
+    assert.equal(social.messages.unread(user.bob.id), 0);
+  });
+  await t.test('a game night: when it is near, and when it starts', { skip: !chatty && 'this store has no messages' }, async () => {
+    social.events.create(user.bob.id, { title: 'Friday night', game: 'bruteforce', at: clock.t + 90 * 60_000, minutes: 60 });
+    const told = l => l.filter(x => /^event 10 /.test(x)).map(x => x.split('|').slice(1, 4));
+    assert.deepEqual(told(await c.bob.turn()), []);
+    clock.t += 60 * 60_000;
+    // (the first turns only say hello again: the store forgot this console in that hour)
+    const near = []; for (let i = 0; i < 4; i++) near.push(...await c.bob.turn());
+    has(near, /^plan Friday night\|Brute Force DX\|30$/);
+    assert.deepEqual(told(near), [['Friday night', 'Brute Force DX', '30']], 'told once');
+    clock.t += 10 * 60_000; await c.bob.turn();
+    clock.t += 20 * 60_000;
+    let all = []; for (let i = 0; i < 3; i++) all = [...all, ...told(await c.bob.turn())];
+    assert.deepEqual(all, [['Friday night', 'Brute Force DX', '0']]);
+    clock.t += 61 * 60_000; await c.bob.turn();
+    assert.ok(!(await c.bob.turn()).some(l => /^plan/.test(l)));
+    await c.ann.turn();
   });
   await t.test('bye, and a key that is taken away', async () => {
     await c.bob.turn(); await c.ann.say('bye'); await c.ann.go(); await c.bob.turn();

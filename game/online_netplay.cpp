@@ -3322,6 +3322,16 @@ void online_social_tell(social_client *social, int type, const char *name, const
 	event->was = was;
 }
 
+int online_social_queue(social_client *social, const char *line, int size)
+{
+	if (social->queued + size >= SOCIAL_QUEUE)
+		return 0;
+	memcpy(social->queue + social->queued, line, (size_t)size);
+	social->queued += size;
+	social->quick = 1;
+	return 1;
+}
+
 /* ---------- invites: only the friend's console can read the code */
 
 void online_social_box_key(uint8_t key[32], social_client *social, const uint8_t other[32], int ours)
@@ -3355,12 +3365,7 @@ int online_social_invite_friend(social_client *social, const social_friend *who,
 	at = online_social_put(line, at + 64, sizeof(line), "\t");
 	online_social_hex(line + at, box, SOCIAL_BOX);
 	at = online_social_put(line, at + SOCIAL_BOX * 2, sizeof(line), "\n");
-	if (social->queued + at >= SOCIAL_QUEUE)
-		return 0;
-	memcpy(social->queue + social->queued, line, (size_t)at);
-	social->queued += at;
-	social->quick = 1;
-	return 1;
+	return online_social_queue(social, line, at);
 }
 
 void online_social_heard(social_client *social, uint32_t now, char *line)
@@ -3500,6 +3505,8 @@ int online_social_request(social_client *social, uint32_t now, char *text, int s
 		at = online_social_put(text, at, size, social->said == SOCIAL_PLAYING ? "\nat\tplaying\t" : social->said == SOCIAL_LOBBY ? "\nat\tlobby\t" : "\nat\tmenu\t");
 		at = online_social_put_field(text, at, size, social->text);
 		at = online_social_put(text, at, size, social->open ? "\t1\n" : "\t0\n");
+		if (social->mail)
+			at = online_social_put(text, at, size, "mail\n");
 		if (social->sent > 0)
 		{
 			if (at + social->sent + 80 > size)
@@ -3575,7 +3582,57 @@ int online_social_welcome(social_client *social, const char *text)
 	return 1;
 }
 
-void online_social_line(social_client *social, uint32_t now, char *line, char old[][SOCIAL_NAME], int olds)
+void online_social_noted(social_client *social, char *line)
+{
+	social_note *note = &social->note[social->notes];
+	const char *kind;
+	int i;
+
+	if (social->notes == SOCIAL_NOTES)
+		return;
+	memset(note, 0, sizeof(*note));
+	note->id = online_social_number(online_social_field(&line));
+	online_social_copy(note->from, SOCIAL_NAME, online_social_field(&line));
+	kind = online_social_field(&line);
+	if (!strcmp(kind, "voice"))
+		note->seconds = online_social_number(line) > 0 ? online_social_number(line) : 1;
+	else
+		online_social_copy(note->text, SOCIAL_NOTE, online_social_field(&line));
+	/* read here, and the store had not heard of it yet */
+	for (i = 0; i < 4; i++)
+		if (note->id <= social->read[i].id && !strcmp(note->from, social->read[i].name))
+		{
+			if (social->unread > 0)
+				social->unread--;
+			return;
+		}
+	social->notes++;
+	if (note->id > social->noted)
+	{
+		social->noted = note->id;
+		online_social_tell(social, SOCIAL_EVENT_NOTE, note->from, note->text, "", note->id, note->seconds);
+	}
+}
+
+void online_social_planned(social_client *social, char *line, const social_plan *old, int olds)
+{
+	social_plan *plan = &social->plan[social->plans];
+	int i;
+
+	if (social->plans == SOCIAL_PLANS)
+		return;
+	online_social_copy(plan->id, sizeof(plan->id), online_social_field(&line));
+	online_social_copy(plan->title, sizeof(plan->title), online_social_field(&line));
+	plan->minutes = online_social_number(online_social_field(&line));
+	online_social_copy(plan->game, sizeof(plan->game), online_social_field(&line));
+	social->plans++;
+	for (i = 0; i < olds; i++)
+		if (!strcmp(old[i].id, plan->id) && (plan->minutes || !old[i].minutes))
+			return;
+	online_social_tell(social, SOCIAL_EVENT_PLAN, plan->id, plan->title, plan->game, plan->minutes, 0);
+}
+
+void online_social_line(social_client *social, uint32_t now, char *line, char old[][SOCIAL_NAME], int olds, const social_plan *plan, int plans)
 {
 	const char *word = online_social_field(&line), *a, *b, *c, *online_d;
 	int i;
@@ -3647,6 +3704,12 @@ void online_social_line(social_client *social, uint32_t now, char *line, char ol
 		online_d = online_social_field(&line);
 		online_social_tell(social, SOCIAL_EVENT_AWARD, a, b, c, online_social_number(online_d), 0);
 	}
+	else if (!strcmp(word, "unread"))
+		social->unread = online_social_number(line);
+	else if (!strcmp(word, "note"))
+		online_social_noted(social, line);
+	else if (!strcmp(word, "event"))
+		online_social_planned(social, line, plan, plans);
 	else if (!strcmp(word, "met"))
 		online_social_tell(social, SOCIAL_EVENT_MET, online_social_field(&line), "", "", 0, 0);
 }
@@ -3654,10 +3717,13 @@ void online_social_line(social_client *social, uint32_t now, char *line, char ol
 void online_social_lines(social_client *social, uint32_t now, const char *text, int length)
 {
 	char line[600], old[SOCIAL_ASKS][SOCIAL_NAME];
-	int olds = social->asked, at = 0, size;
+	social_plan plan[SOCIAL_PLANS];
+	int olds = social->asked, plans = social->plans, at = 0, size;
 
 	memcpy(old, social->asks, sizeof(old));
+	memcpy(plan, social->plan, sizeof(plan));
 	social->count = social->more = social->asked = 0;
+	social->unread = social->notes = social->plans = 0;
 	while (at < length)
 	{
 		for (size = 0; text[at + size] != '\n'; size++)
@@ -3666,7 +3732,7 @@ void online_social_lines(social_client *social, uint32_t now, const char *text, 
 		{
 			memcpy(line, text + at, (size_t)size);
 			line[size] = 0;
-			online_social_line(social, now, line, old, olds);
+			online_social_line(social, now, line, old, olds, plan, plans);
 		}
 		at += size + 1;
 	}
@@ -3765,11 +3831,62 @@ int online_social_friend_word(social_client *social, const char *word, const cha
 	at = online_social_put(line, at, sizeof(line), "\t");
 	at = online_social_put_field(line, at, sizeof(line), name);
 	at = online_social_put(line, at, sizeof(line), "\n");
-	if (at >= (int)sizeof(line) - 1 || social->queued + at >= SOCIAL_QUEUE)
+	if (at >= (int)sizeof(line) - 1)
 		return 0;
-	memcpy(social->queue + social->queued, line, (size_t)at);
-	social->queued += at;
+	return online_social_queue(social, line, at);
+}
+
+void online_social_messages(social_client *social)
+{
+	social->mail = 1;
 	social->quick = 1;
+}
+
+int online_social_say(social_client *social, const char *name, const char *text)
+{
+	char line[8 + SOCIAL_NAME + SOCIAL_SAY];
+	int at, i;
+
+	for (i = 0; text[i] && (unsigned char)text[i] <= ' '; i++)
+		;
+	if (!text[i] || strlen(text) > SOCIAL_SAY || strlen(name) >= SOCIAL_NAME)
+		return 0;
+	at = online_social_put(line, 0, sizeof(line), "say\t");
+	at = online_social_put_field(line, at, sizeof(line), name);
+	at = online_social_put(line, at, sizeof(line), "\t");
+	at = online_social_put_field(line, at, sizeof(line), text);
+	at = online_social_put(line, at, sizeof(line), "\n");
+	return online_social_queue(social, line, at);
+}
+
+int online_social_read(social_client *social, const social_note *note)
+{
+	char line[8 + SOCIAL_NAME + 12], name[SOCIAL_NAME];
+	int id = note->id, at, i, left = 0;
+
+	online_social_copy(name, sizeof(name), note->from);         /* (it may be one of those that move) */
+	at = online_social_put(line, 0, sizeof(line), "read\t");
+	at = online_social_put_field(line, at, sizeof(line), name);
+	at = online_social_put(line, at, sizeof(line), "\t");
+	at = online_social_put_number(line, at, sizeof(line), (uint32_t)id);
+	at = online_social_put(line, at, sizeof(line), "\n");
+	if (!online_social_queue(social, line, at))
+		return 0;
+	strcpy(social->read[social->read_at].name, name);
+	social->read[social->read_at].id = id;
+	social->read_at = (social->read_at + 1) % 4;
+	for (i = 0; i < social->notes; i++)
+	{
+		if (social->note[i].id <= id && !strcmp(social->note[i].from, name))
+			continue;
+		if (left != i)
+			social->note[left] = social->note[i];
+		left++;
+	}
+	social->unread -= social->notes - left;
+	if (social->unread < left)
+		social->unread = left;
+	social->notes = left;
 	return 1;
 }
 
@@ -3807,12 +3924,9 @@ int online_social_match(social_client *social, const char *id, const char *mode,
 		at = online_social_put_field(line, at, sizeof(line), rows[i]);
 		at = online_social_put(line, at, sizeof(line), "\n");
 	}
-	if (at >= (int)sizeof(line) - 1 || social->queued + at >= SOCIAL_QUEUE)
+	if (at >= (int)sizeof(line) - 1)
 		return 0;
-	memcpy(social->queue + social->queued, line, (size_t)at);
-	social->queued += at;
-	social->quick = 1;
-	return 1;
+	return online_social_queue(social, line, at);
 }
 
 void online_social_bye(social_client *social)
