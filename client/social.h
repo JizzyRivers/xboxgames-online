@@ -1,0 +1,131 @@
+/* SPDX-License-Identifier: BSD-2-Clause OR CC0-1.0
+
+SOCIAL.H
+
+Friends, who is playing what, invites, match results and achievements, with
+the account on xboxhomebrew.store that the console is linked to (link.h).
+
+No allocation, sockets or files in here: social_request writes what to POST,
+social_answer reads what came back, and plain HTTP will do as both are sealed
+with the console's key. All of it from one thread, or with a lock.
+Wire format: docs/SOCIAL.md of the store. */
+
+#ifndef SOCIAL_H
+#define SOCIAL_H
+
+#include "link.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SOCIAL_HOST LINK_HOST
+#define SOCIAL_TEXT 4400      /* room for a request or an answer */
+#define SOCIAL_FRIENDS 50
+#define SOCIAL_ASKS 10
+#define SOCIAL_CALLS 4
+#define SOCIAL_EVENTS 8
+#define SOCIAL_QUEUE 2048
+#define SOCIAL_NAME 21
+#define SOCIAL_CODE 32        /* what an invite carries: a room's code */
+
+enum { SOCIAL_OFF, SOCIAL_CONNECTING, SOCIAL_ON, SOCIAL_NOT_LINKED, SOCIAL_REFUSED };
+enum { SOCIAL_AWAY, SOCIAL_HERE, SOCIAL_ELSEWHERE };     /* a friend: not there, in this game, in another one */
+enum { SOCIAL_MENU, SOCIAL_LOBBY, SOCIAL_PLAYING };
+enum
+{
+	SOCIAL_EVENT_NONE,
+	SOCIAL_EVENT_DONE,        /* text: ask, yes, no, drop or call; name; note: asked, friends, gone, sent */
+	SOCIAL_EVENT_ERROR,       /* text: the words for the player */
+	SOCIAL_EVENT_COUNTED,     /* a match is in */
+	SOCIAL_EVENT_BEST,        /* a new best of this player: name the board, note the map, number, was */
+	SOCIAL_EVENT_AWARD,       /* name its id, text its title, note what for, number points */
+	SOCIAL_EVENT_MET,         /* name: somebody of that match who is no friend yet */
+	SOCIAL_EVENT_CALL,        /* name invites: see calls */
+	SOCIAL_EVENT_ASKED        /* name wants to be friends: see asks */
+};
+
+typedef struct social_friend
+{
+	char name[SOCIAL_NAME];
+	int online, state, open;  /* SOCIAL_AWAY.., SOCIAL_MENU.., whether there is room for you */
+	char game[32], text[64];
+	uint8_t key[32];
+} social_friend;
+
+typedef struct social_invite
+{
+	char id[9], from[SOCIAL_NAME], code[SOCIAL_CODE];
+	uint32_t at;
+} social_invite;
+
+typedef struct social_event
+{
+	int type;
+	char name[32], text[64], note[96];
+	int number, was;
+} social_event;
+
+typedef struct social_config
+{
+	void *user;
+	int (*random)(void *user, void *buffer, int size);   /* cryptographic; 0 when it failed */
+	const char *game, *version;                          /* kept, not copied: the store's name for the game */
+} social_config;
+
+typedef struct social_client
+{
+	int state;
+	char user[64];                   /* whose console this is */
+	int count, more, asked;
+	social_friend friends[SOCIAL_FRIENDS];       /* those who are there first */
+	char asks[SOCIAL_ASKS][SOCIAL_NAME];         /* want to be friends */
+	int invites;
+	social_invite calls[SOCIAL_CALLS];           /* the newest last */
+
+	/* not for the game */
+	social_config config;
+	link_account account;
+	uint8_t secret[32], pub[32], session[32];
+	char nonce[33], id[17];
+	uint32_t number, due, last, failures, waiting;
+	int said, open, quick;
+	char text[49];
+	char queue[SOCIAL_QUEUE];
+	int queued, sent;                /* bytes; the first `sent` are on their way */
+	social_event events[SOCIAL_EVENTS];
+	int event_first, event_count;
+	char heard[8][9];
+	int heard_at;
+} social_client;
+
+/* 0 when there is no account (state SOCIAL_NOT_LINKED) or no random number */
+int social_start(social_client *social, const social_config *config, const link_account *account, uint32_t now);
+/* what to POST now, or 0: nothing yet. path is set to where. Until
+social_answer has been called there is nothing more */
+int social_request(social_client *social, uint32_t now, char *text, int size, const char **path);
+/* status 0: no answer came. text ends with a zero */
+void social_answer(social_client *social, uint32_t now, int status, const char *text);
+int social_next(social_client *social, social_event *event);
+
+/* what friends see */
+void social_at(social_client *social, int state, const char *text, int open);
+/* somebody is looking: the next answer is wanted by then, not in the usual 15 or 30 seconds */
+void social_soon(social_client *social, uint32_t when);
+/* the rest is sent as soon as it can be, and again until it has arrived. 0: too much is waiting */
+int social_friend_word(social_client *social, const char *word, const char *name);    /* "ask", "yes", "no", "drop" */
+int social_invite_friend(social_client *social, const social_friend *who, const char *code);
+void social_invite_done(social_client *social, const char *id);        /* taken or turned down */
+/* 32 hex digits that all consoles of the match get alike from what they
+share, and nobody else can guess: the room's code and a number for each match */
+void social_match_id(char id[33], const void *shared, int size);
+/* rows: count texts like "score=12,kills=3", in order of the slots; one that is empty was not there */
+int social_match(social_client *social, const char *id, const char *mode, const char *map, int won, int seconds, int slot, const char *const *rows, int count);
+/* the console goes to another program: one last social_request is due at once */
+void social_bye(social_client *social);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

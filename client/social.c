@@ -1,0 +1,654 @@
+/* SPDX-License-Identifier: BSD-2-Clause OR CC0-1.0
+
+SOCIAL.C: see social.h and docs/SOCIAL.md of the store */
+
+#include "social.h"
+#include "monocypher/monocypher.h"
+
+#include <string.h>
+
+#define SOCIAL_BOX (24 + 16 + SOCIAL_CODE)
+
+static const char social_digits[] = "0123456789abcdef";
+
+static void social_hex(char *to, const uint8_t *from, int size)
+{
+	int i;
+
+	for (i = 0; i < size; i++)
+	{
+		to[i * 2] = social_digits[from[i] >> 4];
+		to[i * 2 + 1] = social_digits[from[i] & 15];
+	}
+	to[size * 2] = 0;
+}
+
+static int social_unhex(uint8_t *to, const char *from, int size)
+{
+	int i, value = 0;
+
+	for (i = 0; i < size * 2; i++)
+	{
+		const char *at = from[i] ? strchr(social_digits, from[i]) : 0;
+
+		if (!at)
+			return 0;
+		value = (value << 4 | (int)(at - social_digits)) & 255;
+		if (i & 1)
+			to[i / 2] = (uint8_t)value;
+	}
+	return from[size * 2] == 0;
+}
+
+/* ---------- writing: at is kept below size - 1, and what does not fit is left out */
+
+static int social_put(char *text, int at, int size, const char *what)
+{
+	while (*what && at < size - 1)
+		text[at++] = *what++;
+	text[at] = 0;
+	return at;
+}
+
+/* no tab or line may get into a field */
+static int social_put_field(char *text, int at, int size, const char *what)
+{
+	int from = at;
+
+	at = social_put(text, at, size, what);
+	for (; from < at; from++)
+		if ((unsigned char)text[from] < ' ')
+			text[from] = ' ';
+	return at;
+}
+
+static int social_put_number(char *text, int at, int size, uint32_t value)
+{
+	char digits[11];
+	int i = 10;
+
+	digits[10] = 0;
+	do
+	{
+		digits[--i] = (char)('0' + value % 10);
+		value /= 10;
+	} while (value);
+	return social_put(text, at, size, digits + i);
+}
+
+static void social_hash(uint8_t out[32], const char *what, const uint8_t *key, int key_size, const char *text, int size)
+{
+	crypto_blake2b_ctx hash;
+	uint8_t all[64];
+
+	crypto_blake2b_init(&hash, 64);
+	crypto_blake2b_update(&hash, (const uint8_t *)what, strlen(what));
+	crypto_blake2b_update(&hash, key, (size_t)key_size);
+	crypto_blake2b_update(&hash, (const uint8_t *)text, (size_t)size);
+	crypto_blake2b_final(&hash, all);
+	memcpy(out, all, 32);
+	crypto_wipe(all, 64);
+}
+
+/* ---------- reading */
+
+/* takes the next field out of a line, and the line's end: the text is cut up */
+static char *social_field(char **line)
+{
+	char *field = *line, *at = field;
+
+	while (*at && *at != '\t')
+		at++;
+	if (*at)
+		*at++ = 0;
+	*line = at;
+	return field;
+}
+
+/* as much as fits, and no half of a letter in UTF-8 */
+static void social_copy(char *to, int size, const char *from)
+{
+	int length = (int)strlen(from);
+
+	if (length >= size)
+	{
+		length = size - 1;
+		while (length > 0 && ((unsigned char)from[length] & 0xC0) == 0x80)
+			length--;
+	}
+	memcpy(to, from, (size_t)length);
+	to[length] = 0;
+}
+
+static int social_number(const char *text)
+{
+	int value = 0, i;
+
+	for (i = 0; i < 9 && text[i] >= '0' && text[i] <= '9'; i++)
+		value = value * 10 + text[i] - '0';
+	return value;
+}
+
+static void social_tell(social_client *social, int type, const char *name, const char *text, const char *note, int number, int was)
+{
+	social_event *event;
+
+	if (social->event_count == SOCIAL_EVENTS)      /* the oldest is lost */
+	{
+		social->event_first = (social->event_first + 1) % SOCIAL_EVENTS;
+		social->event_count--;
+	}
+	event = &social->events[(social->event_first + social->event_count++) % SOCIAL_EVENTS];
+	event->type = type;
+	social_copy(event->name, sizeof(event->name), name);
+	social_copy(event->text, sizeof(event->text), text);
+	social_copy(event->note, sizeof(event->note), note);
+	event->number = number;
+	event->was = was;
+}
+
+/* ---------- invites: only the friend's console can read the code */
+
+static void social_box_key(uint8_t key[32], social_client *social, const uint8_t other[32], int ours)
+{
+	uint8_t shared[32], both[64];
+
+	crypto_x25519(shared, social->secret, other);
+	memcpy(both, ours ? social->pub : other, 32);
+	memcpy(both + 32, ours ? other : social->pub, 32);
+	social_hash(key, "xbhs call\n", shared, 32, (const char *)both, 64);
+	crypto_wipe(shared, 32);
+}
+
+int social_invite_friend(social_client *social, const social_friend *who, const char *code)
+{
+	uint8_t box[SOCIAL_BOX], key[32];
+	char plain[SOCIAL_CODE], line[16 + SOCIAL_NAME + 64 + SOCIAL_BOX * 2 + 4];
+	int at;
+
+	if (strlen(code) >= SOCIAL_CODE || !social->config.random(social->config.user, box, 24))
+		return 0;
+	memset(plain, 0, sizeof(plain));
+	memcpy(plain, code, strlen(code));
+	social_box_key(key, social, who->key, 1);
+	crypto_aead_lock(box + 40, box + 24, key, box, 0, 0, (const uint8_t *)plain, SOCIAL_CODE);
+	crypto_wipe(key, 32);
+	at = social_put(line, 0, sizeof(line), "call\t");
+	at = social_put_field(line, at, sizeof(line), who->name);
+	at = social_put(line, at, sizeof(line), "\t");
+	social_hex(line + at, who->key, 32);
+	at = social_put(line, at + 64, sizeof(line), "\t");
+	social_hex(line + at, box, SOCIAL_BOX);
+	at = social_put(line, at + SOCIAL_BOX * 2, sizeof(line), "\n");
+	if (social->queued + at >= SOCIAL_QUEUE)
+		return 0;
+	memcpy(social->queue + social->queued, line, (size_t)at);
+	social->queued += at;
+	social->quick = 1;
+	return 1;
+}
+
+static void social_heard(social_client *social, uint32_t now, char *line)
+{
+	const char *id = social_field(&line), *from = social_field(&line);
+	char text[24];
+	uint8_t other[32], box[SOCIAL_BOX], key[32];
+	social_invite *call;
+	int i, at;
+
+	social_field(&line);     /* the game: always this one */
+	if (strlen(id) != 8)
+		return;
+	for (i = 0; i < 8; i++)
+		if (!strcmp(social->heard[i], id))
+			return;
+	at = social_put(text, 0, sizeof(text), "heard\t");
+	at = social_put_field(text, at, sizeof(text), id);
+	at = social_put(text, at, sizeof(text), "\n");
+	if (social->queued + at >= SOCIAL_QUEUE)
+		return;              /* it comes again */
+	memcpy(social->queue + social->queued, text, (size_t)at);
+	social->queued += at;
+	strcpy(social->heard[social->heard_at], id);
+	social->heard_at = (social->heard_at + 1) % 8;
+
+	if (!social_unhex(other, social_field(&line), 32) || !social_unhex(box, social_field(&line), SOCIAL_BOX))
+		return;
+	if (social->invites == SOCIAL_CALLS)
+	{
+		memmove(social->calls, social->calls + 1, sizeof(social->calls[0]) * (SOCIAL_CALLS - 1));
+		social->invites--;
+	}
+	call = &social->calls[social->invites];
+	social_box_key(key, social, other, 0);
+	i = crypto_aead_unlock((uint8_t *)call->code, box + 24, key, box, 0, 0, box + 40, SOCIAL_CODE);
+	crypto_wipe(key, 32);
+	if (i || call->code[SOCIAL_CODE - 1])
+		return;
+	strcpy(call->id, id);
+	social_copy(call->from, SOCIAL_NAME, from);
+	call->at = now;
+	social->invites++;
+	social_tell(social, SOCIAL_EVENT_CALL, from, "", "", 0, 0);
+}
+
+void social_invite_done(social_client *social, const char *id)
+{
+	int i;
+
+	for (i = 0; i < social->invites; i++)
+		if (!strcmp(social->calls[i].id, id))
+		{
+			memmove(&social->calls[i], &social->calls[i + 1], sizeof(social->calls[0]) * (size_t)(social->invites - i - 1));
+			social->invites--;
+			return;
+		}
+}
+
+/* ---------- the talk with the store */
+
+int social_start(social_client *social, const social_config *config, const link_account *account, uint32_t now)
+{
+	memset(social, 0, sizeof(*social));
+	social->config = *config;
+	if (!account->id[0])
+	{
+		social->state = SOCIAL_NOT_LINKED;
+		return 0;
+	}
+	if (!config->random(config->user, social->secret, 32))
+		return 0;
+	crypto_x25519_public_key(social->pub, social->secret);
+	social->account = *account;
+	social_copy(social->user, sizeof(social->user), account->user);
+	social->state = SOCIAL_CONNECTING;
+	social->due = now;
+	return 1;
+}
+
+static int social_seal(char *text, int at, int size, const char *what, const uint8_t *key, int key_size, int length)
+{
+	uint8_t seal[32];
+
+	if (at + 72 > size)
+		return 0;
+	social_hash(seal, what, key, key_size, text, length);
+	at = social_put(text, at, size, "seal\t");
+	social_hex(text + at, seal, 32);
+	return social_put(text, at + 64, size, "\n");
+}
+
+int social_request(social_client *social, uint32_t now, char *text, int size, const char **path)
+{
+	int at = 0;
+	uint8_t random[16], key[17];
+
+	if ((social->state != SOCIAL_CONNECTING && social->state != SOCIAL_ON) || social->waiting)
+		return 0;
+	if ((int32_t)(now - social->due) < 0 && !(social->quick && !social->failures && now - social->last >= 1000))
+		return 0;
+	if (social->state == SOCIAL_CONNECTING)
+	{
+		if (!social->config.random(social->config.user, random, 16))
+			return 0;
+		social_hex(social->nonce, random, 16);
+		at = social_put(text, at, size, "hello\t");
+		at = social_put(text, at, size, social->account.id);
+		at = social_put(text, at, size, "\t");
+		at = social_put(text, at, size, social->nonce);
+		at = social_put(text, at, size, "\t");
+		if (at + 200 > size)
+			return 0;
+		social_hex(text + at, social->pub, 32);
+		at = social_put(text, at + 64, size, "\t");
+		at = social_put(text, at, size, social->config.game);
+		at = social_put(text, at, size, "\t");
+		at = social_put_field(text, at, size, social->config.version);
+		memcpy(key, social->account.secret, 16);
+		key[16] = '\n';
+		text[at] = '\n';
+		at = social_seal(text, at + 1, size, "xbhs hello\n", key, 17, at);
+		*path = "/api/social/v1/hello";
+	}
+	else
+	{
+		/* the same number again gets the same answer: so it has to say the same */
+		if (!social->sent)
+		{
+			social->number++;
+			social->sent = social->queued ? social->queued : -1;
+		}
+		social->quick = 0;
+		at = social_put(text, at, size, social->id);
+		at = social_put(text, at, size, "\t");
+		at = social_put_number(text, at, size, social->number);
+		at = social_put(text, at, size, social->said == SOCIAL_PLAYING ? "\nat\tplaying\t" : social->said == SOCIAL_LOBBY ? "\nat\tlobby\t" : "\nat\tmenu\t");
+		at = social_put_field(text, at, size, social->text);
+		at = social_put(text, at, size, social->open ? "\t1\n" : "\t0\n");
+		if (social->sent > 0)
+		{
+			if (at + social->sent + 80 > size)
+				return 0;
+			memcpy(text + at, social->queue, (size_t)social->sent);
+			at += social->sent;
+		}
+		text[at] = 0;
+		at = social_seal(text, at, size, "xbhs up\n", social->session, 32, at);
+		*path = "/api/social/v1/turn";
+	}
+	social->waiting = at ? 1 : 0;
+	return at;
+}
+
+/* the length without the seal's line, or 0 */
+static int social_opened(const uint8_t *key, const char *text)
+{
+	uint8_t seal[32], theirs[32];
+	char hex[65];
+	int length = (int)strlen(text), i, wrong = 0;
+
+	if (length < 72 || length >= SOCIAL_TEXT || text[length - 1] != '\n')
+		return 0;
+	length -= 70;
+	if (memcmp(text + length, "seal\t", 5) || text[length - 1] != '\n')
+		return 0;
+	memcpy(hex, text + length + 5, 64);
+	hex[64] = 0;
+	if (!social_unhex(theirs, hex, 32))
+		return 0;
+	social_hash(seal, "xbhs down\n", key, 32, text, length);
+	for (i = 0; i < 32; i++)
+		wrong |= seal[i] ^ theirs[i];
+	return wrong ? 0 : length;
+}
+
+static void social_fail(social_client *social, uint32_t now, uint32_t least)
+{
+	uint32_t wait = 2000u << (social->failures < 5 ? social->failures : 5);
+
+	social->failures++;
+	social->due = now + (wait > least ? wait : least);
+}
+
+static int social_welcome(social_client *social, const char *text)
+{
+	char id[17], nonce[33];
+	uint8_t key[128];
+	int at;
+
+	/* session TAB 16 hex TAB 32 hex TAB name */
+	if (strncmp(text, "session\t", 8) || strlen(text) < 60 || text[24] != '\t' || text[57] != '\t')
+		return 0;
+	memcpy(id, text + 8, 16);
+	memcpy(nonce, text + 25, 32);
+	id[16] = nonce[32] = 0;
+	at = social_put((char *)key, 0, sizeof(key), social->account.secret);
+	at = social_put((char *)key, at, sizeof(key), "\n");
+	at = social_put((char *)key, at, sizeof(key), social->nonce);
+	at = social_put((char *)key, at, sizeof(key), "\n");
+	at = social_put((char *)key, at, sizeof(key), nonce);
+	social_hash(social->session, "xbhs social\n", key, at, "", 0);
+	crypto_wipe(key, sizeof(key));
+	at = social_opened(social->session, text);
+	if (!at || at - 59 >= (int)sizeof(social->user))
+		return 0;
+	memcpy(social->user, text + 58, (size_t)(at - 59));
+	social->user[at - 59] = 0;
+	strcpy(social->id, id);
+	social->number = 0;
+	social->sent = 0;                /* what was on its way goes again: the store knows a match that comes twice */
+	return 1;
+}
+
+static void social_line(social_client *social, uint32_t now, char *line, char old[][SOCIAL_NAME], int olds)
+{
+	const char *word = social_field(&line), *a, *b, *c, *d;
+	int i;
+
+	if (!strcmp(word, "friend"))
+	{
+		social_friend *f = &social->friends[social->count];
+
+		if (social->count == SOCIAL_FRIENDS)
+			return;
+		memset(f, 0, sizeof(*f));
+		social_copy(f->name, SOCIAL_NAME, social_field(&line));
+		f->online = social_number(social_field(&line));
+		social_copy(f->game, sizeof(f->game), social_field(&line));
+		a = social_field(&line);
+		f->state = !strcmp(a, "playing") ? SOCIAL_PLAYING : !strcmp(a, "lobby") ? SOCIAL_LOBBY : SOCIAL_MENU;
+		social_copy(f->text, sizeof(f->text), social_field(&line));
+		f->open = social_number(social_field(&line));
+		if (f->online && !social_unhex(f->key, social_field(&line), 32))
+			f->online = SOCIAL_AWAY;
+		social->count++;
+	}
+	else if (!strcmp(word, "asks"))
+	{
+		if (social->asked == SOCIAL_ASKS)
+			return;
+		a = social_field(&line);
+		social_copy(social->asks[social->asked], SOCIAL_NAME, a);
+		for (i = 0; i < olds; i++)
+			if (!strcmp(old[i], social->asks[social->asked]))
+				break;
+		if (i == olds)
+			social_tell(social, SOCIAL_EVENT_ASKED, a, "", "", 0, 0);
+		social->asked++;
+	}
+	else if (!strcmp(word, "call"))
+		social_heard(social, now, line);
+	else if (!strcmp(word, "more"))
+		social->more = social_number(line);
+	else if (!strcmp(word, "done"))
+	{
+		a = social_field(&line);
+		b = social_field(&line);
+		social_tell(social, SOCIAL_EVENT_DONE, b, a, social_field(&line), 0, 0);
+	}
+	else if (!strcmp(word, "error"))
+	{
+		a = social_field(&line);
+		social_tell(social, SOCIAL_EVENT_ERROR, a, social_field(&line), "", 0, 0);
+	}
+	else if (!strcmp(word, "counted"))
+	{
+		a = social_field(&line);
+		if (social_number(social_field(&line)))
+			social_tell(social, SOCIAL_EVENT_COUNTED, a, "", "", 0, 0);
+	}
+	else if (!strcmp(word, "best"))
+	{
+		a = social_field(&line);
+		b = social_field(&line);
+		c = social_field(&line);
+		social_tell(social, SOCIAL_EVENT_BEST, a, "", b, social_number(c), social_number(social_field(&line)));
+	}
+	else if (!strcmp(word, "won"))
+	{
+		a = social_field(&line);
+		b = social_field(&line);
+		c = social_field(&line);
+		d = social_field(&line);
+		social_tell(social, SOCIAL_EVENT_AWARD, a, b, c, social_number(d), 0);
+	}
+	else if (!strcmp(word, "met"))
+		social_tell(social, SOCIAL_EVENT_MET, social_field(&line), "", "", 0, 0);
+}
+
+static void social_lines(social_client *social, uint32_t now, const char *text, int length)
+{
+	char line[600], old[SOCIAL_ASKS][SOCIAL_NAME];
+	int olds = social->asked, at = 0, size;
+
+	memcpy(old, social->asks, sizeof(old));
+	social->count = social->more = social->asked = 0;
+	while (at < length)
+	{
+		for (size = 0; text[at + size] != '\n'; size++)
+			;
+		if (size < (int)sizeof(line))
+		{
+			memcpy(line, text + at, (size_t)size);
+			line[size] = 0;
+			social_line(social, now, line, old, olds);
+		}
+		at += size + 1;
+	}
+}
+
+void social_answer(social_client *social, uint32_t now, int status, const char *text)
+{
+	int length, i;
+
+	if (!social->waiting)
+		return;
+	social->waiting = 0;
+	social->last = now;
+	for (i = social->invites - 1; i >= 0; i--)
+		if (now - social->calls[i].at > 5 * 60000)
+			social_invite_done(social, social->calls[i].id);
+	if (status == 200 && social->state == SOCIAL_CONNECTING && social_welcome(social, text))
+	{
+		social->state = SOCIAL_ON;
+		social->failures = 0;
+		social->due = now;
+		return;
+	}
+	if (status == 200 && social->state == SOCIAL_ON && (length = social_opened(social->session, text)) != 0
+		&& !strncmp(text, "ok\t", 3) && (uint32_t)social_number(text + 3) == social->number)
+	{
+		if (social->sent > 0)
+		{
+			social->queued -= social->sent;
+			memmove(social->queue, social->queue + social->sent, (size_t)social->queued);
+		}
+		social->sent = 0;
+		social->failures = 0;
+		social->due = now + (social->said == SOCIAL_PLAYING ? 30000 : 15000);
+		social->quick = social->queued > 0;
+		social_lines(social, now, text, length);
+		return;
+	}
+	/* errors are not sealed: they can only make it try again, or later */
+	if (!strncmp(text, "error\tsession\t", 14) || !strncmp(text, "error\told\t", 10))
+	{
+		social->state = SOCIAL_CONNECTING;
+		social_fail(social, now, 0);
+	}
+	else if (!strncmp(text, "error\taccount\t", 14) && social->state == SOCIAL_CONNECTING)
+		social->state = SOCIAL_NOT_LINKED;
+	else if (!strncmp(text, "error\taccount\t", 14))
+	{
+		social->state = SOCIAL_CONNECTING;
+		social->due = now;
+	}
+	else if (!strncmp(text, "error\tgame\t", 11))
+		social->state = SOCIAL_REFUSED;
+	else
+		social_fail(social, now, status ? 30000 : 0);
+	if (social->failures > 2)        /* nobody knows any more who is there */
+		social->count = social->more = 0;
+}
+
+int social_next(social_client *social, social_event *event)
+{
+	if (!social->event_count)
+		return 0;
+	*event = social->events[social->event_first];
+	social->event_first = (social->event_first + 1) % SOCIAL_EVENTS;
+	social->event_count--;
+	return 1;
+}
+
+/* ---------- what the game says */
+
+void social_at(social_client *social, int state, const char *text, int open)
+{
+	char clean[sizeof(social->text)];
+
+	social_copy(clean, sizeof(clean), text);
+	if (state == social->said && open == social->open && !strcmp(clean, social->text))
+		return;
+	social->said = state;
+	social->open = open;
+	strcpy(social->text, clean);
+	social->quick = 1;
+}
+
+void social_soon(social_client *social, uint32_t when)
+{
+	if (!social->failures && social->state == SOCIAL_ON && (int32_t)(social->due - when) > 0 && when - social->last >= 4000)
+		social->due = when;
+}
+
+int social_friend_word(social_client *social, const char *word, const char *name)
+{
+	char line[48];
+	int at = social_put(line, 0, sizeof(line), word);
+
+	at = social_put(line, at, sizeof(line), "\t");
+	at = social_put_field(line, at, sizeof(line), name);
+	at = social_put(line, at, sizeof(line), "\n");
+	if (at >= (int)sizeof(line) - 1 || social->queued + at >= SOCIAL_QUEUE)
+		return 0;
+	memcpy(social->queue + social->queued, line, (size_t)at);
+	social->queued += at;
+	social->quick = 1;
+	return 1;
+}
+
+void social_match_id(char id[33], const void *shared, int size)
+{
+	uint8_t hash[32];
+
+	social_hash(hash, "xbhs match\n", (const uint8_t *)shared, size, "", 0);
+	social_hex(id, hash, 16);
+}
+
+int social_match(social_client *social, const char *id, const char *mode, const char *map, int won, int seconds, int slot, const char *const *rows, int count)
+{
+	char line[1024];
+	int at, i;
+
+	at = social_put(line, 0, sizeof(line), "match\t");
+	at = social_put(line, at, sizeof(line), id);
+	at = social_put(line, at, sizeof(line), "\t");
+	at = social_put(line, at, sizeof(line), mode);
+	at = social_put(line, at, sizeof(line), "\t");
+	at = social_put(line, at, sizeof(line), map);
+	at = social_put(line, at, sizeof(line), won ? "\t1\t" : "\t0\t");
+	at = social_put_number(line, at, sizeof(line), seconds > 0 ? (uint32_t)seconds : 0);
+	at = social_put(line, at, sizeof(line), "\t");
+	at = social_put_number(line, at, sizeof(line), (uint32_t)slot);
+	at = social_put(line, at, sizeof(line), "\n");
+	for (i = 0; i < count; i++)
+	{
+		if (!rows[i] || !rows[i][0])
+			continue;
+		at = social_put(line, at, sizeof(line), "row\t");
+		at = social_put_number(line, at, sizeof(line), (uint32_t)i);
+		at = social_put(line, at, sizeof(line), "\t");
+		at = social_put_field(line, at, sizeof(line), rows[i]);
+		at = social_put(line, at, sizeof(line), "\n");
+	}
+	if (at >= (int)sizeof(line) - 1 || social->queued + at >= SOCIAL_QUEUE)
+		return 0;
+	memcpy(social->queue + social->queued, line, (size_t)at);
+	social->queued += at;
+	social->quick = 1;
+	return 1;
+}
+
+void social_bye(social_client *social)
+{
+	if (social->queued + 5 < SOCIAL_QUEUE)
+	{
+		memcpy(social->queue + social->queued, "bye\n", 4);
+		social->queued += 4;
+	}
+	social->failures = 0;
+	social->waiting = 0;
+	social->last -= 1000;
+	social->quick = 1;
+}

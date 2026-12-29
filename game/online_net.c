@@ -100,11 +100,43 @@ int online_net_open(void)
 	return 1;
 }
 
-int online_net_start(const char *server, uint16_t port, const uint8_t fallback[4], uint16_t local_port)
+/* the console's network, for whoever needs it: started with the first, stopped after the last */
+int online_net_users = 0;
+
+int online_net_up(void)
 {
 	XNetStartupParams parameters;
 	WSADATA data;
 
+	if (online_net_users)
+	{
+		online_net_users++;
+		return 1;
+	}
+	memset(&parameters, 0, sizeof(parameters));
+	parameters.cfgSizeOfStruct = sizeof(parameters);
+	parameters.cfgFlags = XNET_STARTUP_BYPASS_SECURITY;
+	if (XNetStartup(&parameters))
+		return 0;
+	if (WSAStartup(MAKEWORD(2, 2), &data))
+	{
+		XNetCleanup();
+		return 0;
+	}
+	online_net_users = 1;
+	return 1;
+}
+
+void online_net_down(void)
+{
+	if (!online_net_users || --online_net_users)
+		return;
+	WSACleanup();
+	XNetCleanup();
+}
+
+int online_net_start(const char *server, uint16_t port, const uint8_t fallback[4], uint16_t local_port)
+{
 	if (online_net.state == ONLINE_NET_STARTING || online_net.state == ONLINE_NET_READY)
 		return online_net.state;
 	memset(&online_net, 0, sizeof(online_net));
@@ -114,17 +146,8 @@ int online_net_start(const char *server, uint16_t port, const uint8_t fallback[4
 	online_net.local_port = local_port;
 	memcpy(online_net.fallback, fallback, 4);
 
-	memset(&parameters, 0, sizeof(parameters));
-	parameters.cfgSizeOfStruct = sizeof(parameters);
-	parameters.cfgFlags = XNET_STARTUP_BYPASS_SECURITY;
-	if (XNetStartup(&parameters))
+	if (!online_net_up())
 	{
-		online_net.state = ONLINE_NET_FAILED;
-		return online_net.state;
-	}
-	if (WSAStartup(MAKEWORD(2, 2), &data))
-	{
-		XNetCleanup();
 		online_net.state = ONLINE_NET_FAILED;
 		return online_net.state;
 	}
@@ -195,7 +218,6 @@ void online_net_stop(void)
 	if (online_net.socket != INVALID_SOCKET)
 		closesocket(online_net.socket);
 	online_net.socket = INVALID_SOCKET;
-	WSACleanup();
-	XNetCleanup();
+	online_net_down();
 	online_net.state = ONLINE_NET_OFF;
 }

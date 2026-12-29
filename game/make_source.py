@@ -81,10 +81,12 @@ def defined(chunk):
 
 
 def main():
-    header = (CLIENT / "netplay.h").read_text() + "\n" + (CLIENT / "lockstep.h").read_text().replace(
-        '#include "netplay.h"\n', "")
-    source = "\n/* ---------- client/lockstep.c */\n\n".join(
-        without_includes((CLIENT / name).read_text()) for name in ("netplay.c", "lockstep.c"))
+    header = (CLIENT / "netplay.h").read_text() + "".join(
+        "\n" + re.sub(r'#include (?:"\w+\.h"|<stdint\.h>)\n', "", (CLIENT / name).read_text())
+        for name in ("lockstep.h", "link.h", "social.h"))
+    source = without_includes((CLIENT / "netplay.c").read_text()) + "".join(
+        f"\n/* ---------- client/{name} */\n\n" + without_includes((CLIENT / name).read_text())
+        for name in ("lockstep.c", "link.c", "social.c"))
     crypto_h = without_includes((CLIENT / "monocypher/monocypher.h").read_text())
     crypto_c = without_includes((CLIENT / "monocypher/monocypher.c").read_text())
     if re.search(r"^[ \t]+static\b", source, re.M):
@@ -121,7 +123,7 @@ def main():
     crypto_h = "".join(declarations)
 
     names = set(left) | {defined(c) for c in chunks(source)} - {None}
-    names |= set(re.findall(r"^\w[\w\s*]*?\b(np_\w+)\(", header, re.M))
+    names |= set(re.findall(r"^\w[\w\s*]*?\b((?:np|link|social)_\w+)\(", header, re.M))
     made = ("/* Made by game/make_source.py from client/: change that, not this. */\n")
     out_h = made + rename(header.replace("#include <stddef.h>\n#include <stdint.h>\n", TYPES), names)
     out_c = (made + '\n#include "online_netplay.h"\n\n#include <string.h>\n\n'

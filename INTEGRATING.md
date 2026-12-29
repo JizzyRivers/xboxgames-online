@@ -105,6 +105,25 @@ game:
 Test lockstep first without a network: two copies of the game from the same
 save, fed the same recorded input, comparing checksums.
 
+## Friends, records and achievements
+
+`client/social.c` (in `online_netplay.cpp` too) talks to xboxhomebrew.store with
+the account the console is linked to: who is playing, friends, invites with a
+room code, match results. `game/online_store.c` is its connection on an Xbox.
+
+- The store must know the game: an entry in its `src/social/games.js` (modes,
+  maps, stats, boards, achievements). The store works out records and
+  achievements itself; the game only reports what happened.
+- `online_store_start`, then `online_store_poll` often, from the thread that has
+  the `online_net` calls. Both may run at once, they share the console's network.
+  Stop the store before the game's own network code (System Link) starts.
+- Nothing of it may reach the simulation of a lockstep game. Report a match once,
+  on every console, with the same seed: two accounts that say the same make the
+  result a sure one.
+- A console that is not linked never opens a connection for this.
+
+`test/social.test.js` needs the store's folder in `STORE`, and is left out without.
+
 ## A dedicated server
 
 Whoever hosts runs the game; the netplay server only connects people. A game
