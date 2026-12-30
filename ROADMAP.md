@@ -168,7 +168,7 @@ normal games, nothin about how they play changes. it comes in steps n every step
 | **c. records** | best times n scores on the store, against ur friends | somebody has to find where the game keeps em |
 | **d. achievements** | made for that game, the store decides if u got it | same, plus good ideas |
 
-none of this is there for retail games yet. the account, friends, records n achievements side is live on the store, the dx games are the first ones on it
+none of this is there for retail games yet. the account, friends, records n achievements side is live on the store, the dx games are the first ones on it. the server code is open: [xbhs-social](https://github.com/JizzyRivers/xbhs-social)
 
 ### first wave, singleplayer everybody loves
 

@@ -15,6 +15,7 @@ the idea: somebody decomps a game, we bolt this on, two xboxes on two different 
 | `test/` | real clients beating on real servers over a bad network. runs on every push |
 
 - [ROADMAP.md](ROADMAP.md) **every game we wanna do, grab one**
+- [xbhs-social](https://github.com/JizzyRivers/xbhs-social) the server behind friends, records n achievements, n [its open api](https://github.com/JizzyRivers/xbhs-social/blob/main/docs/API.md) if u wanna build somethin on it
 - [GAMES.md](GAMES.md) which games are in, n how to add urs
 - [SELF-HOSTING.md](SELF-HOSTING.md) run ur own relay, its like 2 commands
 - [INTEGRATING.md](INTEGRATING.md) the boring exact version for whoever is wiring it into a game
