@@ -8,6 +8,9 @@ SOCIAL.C: see social.h and docs/SOCIAL.md of the store */
 #include <string.h>
 
 #define SOCIAL_BOX (24 + 16 + SOCIAL_CODE)
+#define SOCIAL_FACE_TEXT 2732          /* a picture in base64 */
+
+enum { SOCIAL_FACE_NONE, SOCIAL_FACE_WANTED, SOCIAL_FACE_MISSING, SOCIAL_FACE_HERE = 0x46414345 };
 
 static const char social_digits[] = "0123456789abcdef";
 
@@ -250,6 +253,183 @@ void social_invite_done(social_client *social, const char *id)
 		}
 }
 
+/* ---------- what people wear */
+
+void social_faces(social_client *social, social_face *faces, int count)
+{
+	int i;
+
+	social->faces = faces;
+	social->face_count = count;
+	social->quick = 1;
+	for (i = 0; i < count; i++)
+	{
+		if (faces[i].state != SOCIAL_FACE_HERE)
+			faces[i].state = SOCIAL_FACE_NONE;
+		faces[i].used = faces[i].due = 0;
+	}
+}
+
+const social_look *social_look_of(const social_client *social, const char *name)
+{
+	int i;
+
+	for (i = 0; i < social->looked; i++)
+		if (!strcmp(social->looks[i].name, name))
+			return &social->looks[i];
+	return 0;
+}
+
+static void social_wears(social_client *social, char *line)
+{
+	const char *name = social_field(&line), *face = social_field(&line), *color = social_field(&line), *title = social_field(&line);
+	social_look look;
+	uint8_t rgb[3];
+	int i, k;
+
+	memset(&look, 0, sizeof(look));
+	social_copy(look.name, SOCIAL_NAME, name);
+	social_copy(look.title, sizeof(look.title), title);
+	look.pictured = social_unhex(look.face, face, 8);
+	if (social_unhex(rgb, color, 3))
+		look.color = 0xFF000000u | (uint32_t)rgb[0] << 16 | (uint32_t)rgb[1] << 8 | rgb[2];
+	for (i = 0; i < social->looked && strcmp(social->looks[i].name, look.name); i++)
+		;
+	if (!look.pictured && !look.color && !look.title[0])
+	{
+		if (i < social->looked)
+			social->looks[i] = social->looks[--social->looked];
+		return;
+	}
+	if (i == SOCIAL_LOOKS)           /* somebody in here is no friend any more */
+	{
+		for (i = 0; i < SOCIAL_LOOKS; i++)
+		{
+			for (k = 0; k < social->count && strcmp(social->friends[k].name, social->looks[i].name); k++)
+				;
+			if (k == social->count && strcmp(social->looks[i].name, social->user))
+				break;
+		}
+		if (i == SOCIAL_LOOKS)
+			return;
+	}
+	else if (i == social->looked)
+		social->looked++;
+	social->looks[i] = look;
+}
+
+const uint8_t *social_face_of(social_client *social, const social_look *look, uint32_t now)
+{
+	social_face *face, *oldest = 0;
+	int i;
+
+	if (!look || !look->pictured)
+		return 0;
+	for (i = 0; i < social->face_count; i++)
+	{
+		face = &social->faces[i];
+		if (face->state != SOCIAL_FACE_NONE && !memcmp(face->id, look->face, 8))
+		{
+			face->used = now;
+			return face->state == SOCIAL_FACE_HERE ? face->data : 0;
+		}
+		if (social->waiting == 2 && i == social->face_asked)
+			continue;
+		if (!oldest || (oldest->state != SOCIAL_FACE_NONE && (face->state == SOCIAL_FACE_NONE || now - face->used > now - oldest->used)))
+			oldest = face;
+	}
+	/* (one that is being drawn too stays: with too little room some have none, and nothing is fetched over and over) */
+	if (!oldest || (oldest->state != SOCIAL_FACE_NONE && now - oldest->used < 5000))
+		return 0;
+	oldest->state = SOCIAL_FACE_WANTED;
+	oldest->used = oldest->due = now;
+	memcpy(oldest->id, look->face, 8);
+	return 0;
+}
+
+static int social_face_request(social_client *social, uint32_t now, char *text, int size, const char **path)
+{
+	int i;
+
+	for (i = 0; i < social->face_count && size > 16; i++)
+		if (social->faces[i].state == SOCIAL_FACE_WANTED && (int32_t)(now - social->faces[i].due) >= 0 && now - social->faces[i].used < 20000)
+		{
+			social->face_asked = i;
+			social->waiting = 2;
+			social_hex(text, social->faces[i].id, 8);
+			*path = "/api/social/v1/face";
+			return 16;
+		}
+	return 0;
+}
+
+static int social_digit(char c)
+{
+	return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+}
+
+/* anybody on the way may have changed it: only what has the right id is a picture */
+static void social_face_answer(social_client *social, uint32_t now, int status, const char *text)
+{
+	social_face *face = &social->faces[social->face_asked];
+	uint8_t all[64];
+	int i, k, value, at = 0;
+
+	if (status == 404)
+	{
+		face->state = SOCIAL_FACE_MISSING;
+		return;
+	}
+	face->due = now + 30000;
+	if (status != 200 || strlen(text) != SOCIAL_FACE_TEXT || text[SOCIAL_FACE_TEXT - 1] != '=')
+		return;
+	for (i = 0; i < SOCIAL_FACE_TEXT; i += 4)
+	{
+		for (value = k = 0; k < 4; k++)
+		{
+			int digit = i + k == SOCIAL_FACE_TEXT - 1 ? 0 : social_digit(text[i + k]);
+
+			if (digit < 0)
+				return;
+			value = value << 6 | digit;
+		}
+		for (k = 16; k >= 0 && at < SOCIAL_FACE_BYTES; k -= 8)
+			face->data[at++] = (uint8_t)(value >> k);
+	}
+	crypto_blake2b(all, 64, face->data, SOCIAL_FACE_BYTES);
+	if (!memcmp(all, face->id, 8))
+		face->state = SOCIAL_FACE_HERE;
+}
+
+/* one pixel, times 3 so that nothing is lost */
+static void social_face_pixel(const uint8_t *data, int x, int y, int rgb[3])
+{
+	const uint8_t *block = data + (y / 4 * (SOCIAL_FACE / 4) + x / 4) * 8;
+	int one = block[0] | block[1] << 8, two = block[2] | block[3] << 8, pick = block[4 + y % 4] >> x % 4 * 2 & 3;
+	int first = pick == 0 ? 3 : pick == 1 ? 0 : pick == 2 ? 2 : 1;
+
+	rgb[0] += ((one >> 11) * first + (two >> 11) * (3 - first)) * 255 / 31;
+	rgb[1] += ((one >> 5 & 63) * first + (two >> 5 & 63) * (3 - first)) * 255 / 63;
+	rgb[2] += ((one & 31) * first + (two & 31) * (3 - first)) * 255 / 31;
+}
+
+void social_face_draw(const uint8_t *data, uint32_t *to, int pitch, int size)
+{
+	int x, y, i, j;
+
+	for (y = 0; y < size; y++)
+		for (x = 0; x < size; x++)
+		{
+			int left = x * SOCIAL_FACE / size, right = (x + 1) * SOCIAL_FACE / size, top = y * SOCIAL_FACE / size, low = (y + 1) * SOCIAL_FACE / size;
+			int rgb[3] = { 0, 0, 0 }, count = (right - left) * (low - top) * 3;
+
+			for (j = top; j < low; j++)
+				for (i = left; i < right; i++)
+					social_face_pixel(data, i, j, rgb);
+			to[y * pitch + x] = 0xFF000000u | (uint32_t)(rgb[0] / count) << 16 | (uint32_t)(rgb[1] / count) << 8 | (uint32_t)(rgb[2] / count);
+		}
+}
+
 /* ---------- the talk with the store */
 
 int social_start(social_client *social, const social_config *config, const link_account *account, uint32_t now)
@@ -291,7 +471,7 @@ int social_request(social_client *social, uint32_t now, char *text, int size, co
 	if ((social->state != SOCIAL_CONNECTING && social->state != SOCIAL_ON) || social->waiting)
 		return 0;
 	if ((int32_t)(now - social->due) < 0 && !(social->quick && !social->failures && now - social->last >= 1000))
-		return 0;
+		return social->state == SOCIAL_ON && !social->failures ? social_face_request(social, now, text, size, path) : 0;
 	if (social->state == SOCIAL_CONNECTING)
 	{
 		if (!social->config.random(social->config.user, random, 16))
@@ -332,6 +512,8 @@ int social_request(social_client *social, uint32_t now, char *text, int size, co
 		at = social_put(text, at, size, social->open ? "\t1\n" : "\t0\n");
 		if (social->mail)
 			at = social_put(text, at, size, "mail\n");
+		if (social->faces)
+			at = social_put(text, at, size, "looks\n");
 		if (social->sent > 0)
 		{
 			if (at + social->sent + 80 > size)
@@ -403,6 +585,7 @@ static int social_welcome(social_client *social, const char *text)
 	social->user[at - 59] = 0;
 	strcpy(social->id, id);
 	social->number = 0;
+	social->looked = 0;              /* it says all of them again */
 	social->sent = 0;                /* what was on its way goes again: the store knows a match that comes twice */
 	return 1;
 }
@@ -535,6 +718,8 @@ static void social_line(social_client *social, uint32_t now, char *line, char ol
 		social_noted(social, line);
 	else if (!strcmp(word, "event"))
 		social_planned(social, line, plan, plans);
+	else if (!strcmp(word, "look"))
+		social_wears(social, line);
 	else if (!strcmp(word, "met"))
 		social_tell(social, SOCIAL_EVENT_MET, social_field(&line), "", "", 0, 0);
 }
@@ -569,6 +754,12 @@ void social_answer(social_client *social, uint32_t now, int status, const char *
 
 	if (!social->waiting)
 		return;
+	if (social->waiting == 2)
+	{
+		social->waiting = 0;
+		social_face_answer(social, now, status, text);
+		return;
+	}
 	social->waiting = 0;
 	social->last = now;
 	for (i = social->invites - 1; i >= 0; i--)

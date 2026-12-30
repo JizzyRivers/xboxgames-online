@@ -28,8 +28,9 @@ class Console {
     if (path === 'none') return null;
     const body = Buffer.from(hex, 'hex').toString();
     let status = 200, text = '';
-    try { text = path.endsWith('/hello') ? this.social.hello(body) : this.social.turn(body); } catch (e) { if (!e.word) throw e; status = e.status; text = `error\t${e.word}\t${e.message}\n`; }
+    try { text = path.endsWith('/face') ? this.social.faces.text(body) : path.endsWith('/hello') ? this.social.hello(body) : this.social.turn(body); } catch (e) { if (!e.word) throw e; status = e.status; text = `error\t${e.word}\t${e.message}\n`; }
     if (answer === 'lost') { status = 0; text = ''; }
+    if (answer === 'changed') text = (text[0] === 'A' ? 'B' : 'A') + text.slice(1);
     if (answer === 'forged') text = text.replace('ok\t', 'ok\t').replace(/\n/, '\nasks\tEve\n');
     await this.say(`answer ${status} ${Buffer.from(text).toString('hex') || '00'}`);
     return path;
@@ -162,6 +163,52 @@ test('social.c and the store', { skip }, async t => {
     clock.t += 61 * 60_000; await c.bob.turn();
     assert.ok(!(await c.bob.turn()).some(l => /^plan/.test(l)));
     await c.ann.turn();
+  });
+  const dressed = existsSync(join(STORE, 'src/services/FaceService.js'));
+  await t.test('what people wear: lines and pictures', { skip: !dressed && 'this store has no pictures' }, async () => {
+    const { FaceService } = await load('FaceService.js'), worn = new Map();
+    social.faces = await new FaceService().load();
+    social.rewards = { look: id => worn.get(id) ?? {}, open() {}, match() {}, sure() {} };
+    const looks = l => l.filter(x => /^look/.test(x));
+    worn.set(user.ann.id, { avatar: 'ace', frame: 'wings', color: '#ffb52e', title: 'Deck crew' });
+    worn.set(user.bob.id, { color: '#9fe8ff' });
+    assert.deepEqual(looks(await c.bob.turn()), [], 'only when it asks');
+    await c.bob.say('faces');
+    assert.deepEqual(looks(await c.bob.turn()).sort(), ['look ann 1 ffffb52e|Deck crew', 'look bob 0 ff9fe8ff|']);
+    assert.equal(looks(await c.bob.turn()).length, 2, 'they stay');
+    const face = async who => (await c.bob.say('face ' + who))[0].slice(5);
+    assert.equal(await face('bob'), ''); assert.equal(await c.bob.go(), null, 'nothing to fetch');
+    assert.equal(await face('ann'), '');
+    // one that is not what its id says is no picture, and it is not asked for again at once
+    assert.equal(await c.bob.go('changed'), '/api/social/v1/face');
+    assert.equal(await face('ann'), ''); assert.equal(await c.bob.go(), null);
+    for (let i = 0; i < 4; i++) { await c.bob.turn(); await face('ann'); }
+    const data = social.faces.pictures.get(social.faces.id(worn.get(user.ann.id)));
+    assert.equal(await face('ann'), data.toString('hex'));
+    // drawn: whole, and smaller
+    const whole = (await c.bob.say('draw ann 64'))[0], small = (await c.bob.say('draw ann 25'))[0], one = Buffer.from(whole, 'hex');
+    assert.equal(small.length, 25 * 25 * 8);
+    const top = data.readUInt16LE(0), end = data.readUInt16LE(2), pick = data[4] & 3, share = [3, 0, 2, 1][pick];
+    assert.equal(one[1], Math.floor(Math.floor(((top >> 11) * share + (end >> 11) * (3 - share)) * 255 / 31) / 3));
+    const mean = (b, n) => b.filter((_, i) => i % 4 === n).reduce((x, y) => x + y, 0) / (b.length / 4);
+    for (const n of [1, 2, 3]) assert.ok(Math.abs(mean(one, n) - mean(Buffer.from(small, 'hex'), n)) < 6, 'the same picture');
+    // a turn goes first; a picture nobody has is asked for once; started again it is all still there
+    const id = social.faces.id;
+    social.faces.id = look => (look.avatar ? 'ab'.repeat(8) : '');
+    await c.bob.turn(); await face('ann'); await c.bob.turn(); await c.bob.turn();
+    await face('ann'); assert.equal(await c.bob.go(), null);
+    social.faces.id = id.bind(social.faces);
+    await c.bob.turn(); assert.equal(await face('ann'), data.toString('hex'), 'no need to fetch it again');
+    worn.clear();
+    assert.deepEqual(looks(await c.bob.turn()), []);
+  });
+  await t.test('a store without pictures: everything else goes on', async () => {
+    const { rewards, faces } = social;
+    social.rewards = social.faces = undefined;
+    await c.ann.say('faces');
+    const seen = await c.ann.turn();
+    has(seen, /^state 2$/); has(seen, /^friend bob/); assert.ok(!seen.some(l => /^look/.test(l)));
+    Object.assign(social, { rewards, faces });
   });
   await t.test('bye, and a key that is taken away', async () => {
     await c.bob.turn(); await c.ann.say('bye'); await c.ann.go(); await c.bob.turn();

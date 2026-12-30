@@ -7,6 +7,7 @@ answer to the request it printed. */
 #include <string.h>
 
 static social_client social;
+static social_face faces[3];
 
 static int randoms(void *user, void *buffer, int size)
 {
@@ -29,6 +30,8 @@ int main(int argc, char **argv)
 	social_event event;
 	uint32_t now = 0xfffffff0u;       /* the clock runs over */
 	int i, j, status;
+	const social_look *look;
+	const uint8_t *data;
 
 	(void)argc;
 	config.user = &seed;
@@ -47,6 +50,26 @@ int main(int argc, char **argv)
 			printf("queued %d\n", social_friend_word(&social, rest, name));
 		else if (!strcmp(line, "messages"))
 			social_messages(&social);
+		else if (!strcmp(line, "faces"))
+			social_faces(&social, faces, 3);
+		else if (sscanf(line, "face %63s", name) == 1)
+		{
+			look = social_look_of(&social, name);
+			data = social_face_of(&social, look, now);
+			printf("face ");
+			for (i = 0; data && i < SOCIAL_FACE_BYTES; i++)
+				printf("%02x", data[i]);
+			printf("\n");
+		}
+		else if (sscanf(line, "draw %63s %d", name, &j) == 2)
+		{
+			static uint32_t pixels[64 * 64];
+
+			social_face_draw(social_face_of(&social, social_look_of(&social, name), now), pixels, j, j);
+			for (i = 0; i < j * j; i++)
+				printf("%08x", (unsigned int)pixels[i]);
+			printf("\n");
+		}
 		else if (sscanf(line, "say %63s %999[^\n]", name, rest) == 2)
 			printf("queued %d\n", social_say(&social, name, rest));
 		else if (sscanf(line, "read %d", &i) == 1)
@@ -107,6 +130,8 @@ int main(int argc, char **argv)
 				printf("note %s %d|%s\n", social.note[i].from, social.note[i].seconds, social.note[i].text);
 			for (i = 0; i < social.plans; i++)
 				printf("plan %s|%s|%d\n", social.plan[i].title, social.plan[i].game, social.plan[i].minutes);
+			for (i = 0; i < social.looked; i++)
+				printf("look %s %d %06x|%s\n", social.looks[i].name, social.looks[i].pictured, (unsigned int)social.looks[i].color, social.looks[i].title);
 			while (social_next(&social, &event))
 				printf("event %d %s|%s|%s|%d|%d\n", event.type, event.name, event.text, event.note, event.number, event.was);
 			printf("queue %d %d\n", social.queued, social.event_count);

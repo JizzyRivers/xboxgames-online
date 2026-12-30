@@ -20,7 +20,7 @@ extern "C" {
 
 /* friends, asks, invites, notes, plans and state are for reading; the rest by
 online_social_... For messages and game nights call online_social_messages
-after each online_store_start */
+after each online_store_start, for what people wear online_social_faces */
 extern social_client online_store;
 
 /* game: the store's name for it, version: of the build; both kept, not copied.

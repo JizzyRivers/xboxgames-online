@@ -122,6 +122,19 @@ room code, match results. `game/online_store.c` is its connection on an Xbox.
   result a sure one.
 - A console that is not linked never opens a connection for this.
 
+What people wear (an avatar with its frame, a color for the name, a title) comes
+only to a game that says it can draw it:
+
+- `social_faces` once after `social_start`, with room for as many pictures as are
+  drawn at the same time and a few more, 2 KB each. Not from the stack, and all
+  zero at first.
+- `social_look_of` a name, `social_face_of` that look, each time it is drawn: the
+  first time gives nothing, a moment later there is the picture. Draw a letter
+  until then, and for those who have none.
+- The picture is DXT1 in the Xbox's own order, 64 x 64: copy it into a texture
+  and it is done. `social_face_draw` is for a game that draws with the CPU.
+- What `social_face_of` gives is good only as long as the lock is held.
+
 Messages and game nights come only to a game that says it can show them:
 
 - `social_messages` once after `social_start` (`online_social_messages` after

@@ -341,9 +341,8 @@ const char *online_link_error(const char *text);
 
 SOCIAL.H
 
-Friends, who is playing what, invites, match results, achievements, messages
-and game nights, with
-the account on xboxhomebrew.store that the console is linked to (link.h).
+Friends, who is playing what, invites, match results, achievements, messages,
+game nights and what people wear, with the account on xboxhomebrew.store that the console is linked to (link.h).
 
 No allocation, sockets or files in here: social_request writes what to POST,
 social_answer reads what came back, and plain HTTP will do as both are sealed
@@ -371,6 +370,9 @@ extern "C" {
 #define SOCIAL_SAY 400        /* bytes one may send */
 #define SOCIAL_PLANS 2
 #define SOCIAL_CODE 32        /* what an invite carries: a room's code */
+#define SOCIAL_LOOKS (SOCIAL_FRIENDS + 1)
+#define SOCIAL_FACE 64        /* a picture is so wide and high */
+#define SOCIAL_FACE_BYTES 2048
 
 enum { SOCIAL_OFF, SOCIAL_CONNECTING, SOCIAL_ON, SOCIAL_NOT_LINKED, SOCIAL_REFUSED };
 enum { SOCIAL_AWAY, SOCIAL_HERE, SOCIAL_ELSEWHERE };     /* a friend: not there, in this game, in another one */
@@ -417,6 +419,25 @@ typedef struct social_plan
 	int minutes;              /* until it starts, 0: it is on */
 } social_plan;
 
+/* what somebody wears */
+typedef struct social_look
+{
+	char name[SOCIAL_NAME];
+	char title[32];           /* empty: none */
+	uint32_t color;           /* of the name, 0xFFRRGGBB; 0: none */
+	int pictured;
+	uint8_t face[8];          /* the picture's id: the start of its BLAKE2b */
+} social_look;
+
+/* room for one picture, the game's to give: see social_faces */
+typedef struct social_face
+{
+	int state;
+	uint32_t used, due;
+	uint8_t id[8];
+	uint8_t data[SOCIAL_FACE_BYTES];
+} social_face;
+
 typedef struct social_event
 {
 	int type;
@@ -462,6 +483,10 @@ typedef struct social_client
 	int mail, noted;                             /* noted: the newest message the game was told of */
 	struct { char name[SOCIAL_NAME]; int id; } read[4];
 	int read_at;
+	social_look looks[SOCIAL_LOOKS];
+	int looked;
+	social_face *faces;
+	int face_count, face_asked;                  /* asked: which one the request on its way is for */
 } social_client;
 
 /* 0 when there is no account (state SOCIAL_NOT_LINKED) or no random number */
@@ -488,6 +513,18 @@ is there, SOCIAL_EVENT_ERROR why not */
 int online_social_say(social_client *social, const char *name, const char *text);
 /* the player has seen this one: it and what the same friend wrote before it are read, and leave `note` */
 int online_social_read(social_client *social, const social_note *note);
+/* what people wear: this game can draw it. Once, after social_start; without it nothing comes. faces: room for
+`count` pictures that stays the game's, all zero before the first time and left alone after it, so a picture is there
+again at once when the client starts again. At least as many as are drawn at the same time, 2 KB each */
+void online_social_faces(social_client *social, social_face *faces, int count);
+/* of a friend or of this player; 0: wears nothing */
+const social_look *online_social_look_of(const social_client *social, const char *name);
+/* the picture of a look, avatar and frame in one: 64 x 64 in DXT1, in the order the Xbox itself has it (D3DFMT_DXT1).
+0: has none, or it is not here yet: call it again whenever it is drawn, that is also how it is asked for and kept */
+const uint8_t *online_social_face_of(social_client *social, const social_look *look, uint32_t now);
+/* for a game that draws with the CPU: the picture as size x size pixels, 0xFFRRGGBB, size 1 to 64. pitch: pixels from
+one line to the next */
+void online_social_face_draw(const uint8_t *data, uint32_t *to, int pitch, int size);
 /* 32 hex digits that all consoles of the match get alike from what they
 share, and nobody else can guess: the room's code and a number for each match */
 void online_social_match_id(char id[33], const void *shared, int size);
