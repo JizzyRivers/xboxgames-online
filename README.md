@@ -14,7 +14,8 @@ the idea: somebody decomps a game, we bolt this on, two xboxes on two different 
 | `server/` | the relay. one node file, no npm install, no dependencies |
 | `test/` | real clients beating on real servers over a bad network. runs on every push |
 
-- [GAMES.md](GAMES.md) which games, n how to add urs
+- [ROADMAP.md](ROADMAP.md) **every game we wanna do, grab one**
+- [GAMES.md](GAMES.md) which games are in, n how to add urs
 - [SELF-HOSTING.md](SELF-HOSTING.md) run ur own relay, its like 2 commands
 - [INTEGRATING.md](INTEGRATING.md) the boring exact version for whoever is wiring it into a game
 - [LINKING.md](LINKING.md) link an xbox to an account, so custom maps n such are urs
@@ -38,7 +39,7 @@ node --test test/*.test.js                the tests, needs linux, gcc n python 3
 
 ## what dont work / heads up
 
-- lockstep n direct play are for **2 players**. rooms take up to 4, but nobody wrote 4 player lockstep yet
+- lockstep n direct play are for **2 players**. rooms take up to 4. [gauntlet dx](https://github.com/JizzyRivers/gauntlet-dx) plays w 4 but its lockstep is its own (`src/gd_lock.c`), it aint in here yet
 - both xboxes need the exact same build of the game
 - its not anti cheat. whoever has the code is trusted, so give it to friends n not the internet
 - needs a modded xbox or xemu, this aint xbox live n it dont talk to insignia

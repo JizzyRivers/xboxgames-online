@@ -2,8 +2,11 @@
 
 | game | title id | players | how | where | state |
 |---|---|---|---|---|---|
-| timesplitters: future perfect | `45410066` | 2, story co-op | lockstep | [timesplitters-dx](https://github.com/JizzyRivers/timesplitters-dx) | first level done on a real xbox, explosions n all. level 2 on a real one is next |
-| gauntlet: dark legacy | - | up to 4 | not decided | nowhere yet | wishlist, see below |
+| timesplitters: future perfect | `45410066` | 2, story co-op | lockstep | [timesplitters-dx](https://github.com/JizzyRivers/timesplitters-dx) | out |
+| brute force | see its repo | 2 tested, campaign co-op n deathmatch | lockstep, the games own one | [brute-force-dx](https://github.com/JizzyRivers/brute-force-dx) | out |
+| gauntlet: dark legacy | `4D57000E` | up to 4, the whole game | lockstep | [gauntlet-dx](https://github.com/JizzyRivers/gauntlet-dx) | out |
+
+wat comes next, n every other game we wanna do: **[ROADMAP.md](ROADMAP.md)**
 
 big props to [nrgst183](https://github.com/nrgst183) for the [timesplitters fp xbox decomp](https://github.com/nrgst183/timesplitters-fp-xbox-decomp). thats what makes the first one possible, go star it
 
@@ -28,10 +31,3 @@ why not one giant repo: every game has a different decomp, different build tools
 4. new repo, `git submodule add` this one as `netplay`, check out a tag
 5. wire it in with [INTEGRATING.md](INTEGRATING.md)
 6. add a row up there
-
-## about gauntlet dark legacy
-
-lookin good on paper, its co-op all the way down. two things tho
-
-- the [decomp i found](https://github.com/sabishii-bit/Gauntlet-Dark-Legacy-Decompilation) is the **gamecube** version. great for understandin the game, but it wont patch into an xbox xbe the way timesplitters does. needs an xbox decomp, or an xbox port made from that one
-- its 4 players. the relay n the rooms do 4 already, lockstep n direct play do 2. that has to be built first, n it goes in here so every 4 player game gets it
