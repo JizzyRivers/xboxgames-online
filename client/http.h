@@ -66,7 +66,7 @@ static int http_ask(const unsigned char address[4], int port, const char *host, 
 {
 	struct sockaddr_in to;
 	char head[512], *start;
-	int line, got, length = 0, status = 0, sent = 0, all, wrong = 0;
+	int line, got, length = 0, status = 0, sent = 0, all, wrong = 0, in_head = 1;
 	socklen_t wrong_size = sizeof(wrong);
 	long until = http_seconds() + HTTP_PATIENCE;
 
@@ -94,22 +94,37 @@ static int http_ask(const unsigned char address[4], int port, const char *host, 
 	{
 		while (sent < all && http_wait(line, 1, until) && (got = (int)send(line, head + sent, (size_t)(all - sent), 0)) > 0)
 			sent += got;
-		/* (the head of the answer is read into out too, and cut away after) */
+		/* (the head goes through out too, and away as it comes: cloudflare's alone is over 1000 letters) */
 		while (sent == all && length < size - 1 && http_wait(line, 0, until) &&
 			(got = (int)recv(line, out + length, (size_t)(size - 1 - length), 0)) > 0)
+		{
 			length += got;
+			out[length] = 0;
+			if (!in_head)
+				continue;
+			if (!status && length > 12)
+				status = strncmp(out, "HTTP/1.", 7) ? -1 : atoi(out + 9);
+			if ((start = strstr(out, "\r\n\r\n")))
+			{
+				in_head = 0;
+				length -= (int)(start + 4 - out);
+				memmove(out, start + 4, (size_t)length + 1);
+			}
+			else if (status && length > 3)
+			{
+				/* (the empty line can come in two parts) */
+				memmove(out, out + length - 3, 4);
+				length = 3;
+			}
+		}
 	}
 	HTTP_CLOSE(line);
 	out[length] = 0;
-	if (!strncmp(out, "HTTP/1.", 7) && strlen(out) > 12)
-		status = atoi(out + 9);
-	start = strstr(out, "\r\n\r\n");
-	if (!status || !start)
+	if (status <= 0 || in_head)
 	{
 		out[0] = 0;
 		return 0;
 	}
-	memmove(out, start + 4, strlen(start + 4) + 1);
 	return status;
 }
 
