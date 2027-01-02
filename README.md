@@ -23,6 +23,8 @@ the idea: somebody decomps a game, we bolt this on, two xboxes on two different 
 - [LINKING.md](LINKING.md) link an xbox to an account, so custom maps n such are urs
 - [PROTOCOL.md](PROTOCOL.md) every byte on the wire, n what it does n dont protect
 
+**makin a homebrew game?** [harbor-starter](https://github.com/JizzyRivers/harbor-starter) is a whole example game w all of this in it, n how to get 1,000 gamerscore for urs
+
 ## how two xboxes find each other
 
 1. **thru a relay** (default is `play.xboxhomebrew.store`). host gets a code like `ABCD-EFGH-JKLM`, friend types it in. the relay introduces them, they talk straight to each other if the routers let em. if not the relay passes the packets along

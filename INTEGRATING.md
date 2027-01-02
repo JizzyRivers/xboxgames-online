@@ -111,8 +111,10 @@ save, fed the same recorded input, comparing checksums.
 the account the console is linked to: who is playing, friends, invites with a
 room code, match results. `game/online_store.c` is its connection on an Xbox.
 
-- The store must know the game: an entry in its `src/social/games.js` (modes,
-  maps, stats, boards, achievements). The store works out records and
+- The store must know the game. A homebrew game brings a `harbor.json` with its
+  modes, maps, stats, boards and achievements when it is sent in: see
+  https://xboxhomebrew.store/developers/. A patch for a game that was sold gets an
+  entry in the server's `src/social/games.js`. The store works out records and
   achievements itself; the game only reports what happened.
 - `online_store_start`, then `online_store_poll` often, from the thread that has
   the `online_net` calls. Both may run at once, they share the console's network.

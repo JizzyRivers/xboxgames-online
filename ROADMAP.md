@@ -32,6 +32,7 @@ how hard it is comes down to one thing: does the game do it on one couch already
 | [timesplitters future perfect](https://github.com/JizzyRivers/timesplitters-dx) | online story co-op | 2 |
 | [brute force](https://github.com/JizzyRivers/brute-force-dx) | online campaign co-op n deathmatch | 2 tested, game does 4 |
 | [gauntlet dark legacy](https://github.com/JizzyRivers/gauntlet-dx) | the whole game online | 4 |
+| [halo ce](https://github.com/JizzyRivers/halo-dx) | online campaign co-op | 2 |
 
 plus jays [vice city crystal edition](https://github.com/JayYardley/GTA-Vice-City-Crystal-Edition), thats his n it comes thru [proteus](https://github.com/JizzyRivers/proteus)
 
@@ -39,12 +40,11 @@ plus jays [vice city crystal edition](https://github.com/JayYardley/GTA-Vice-Cit
 
 | # | game | wat it gets | players | state | why |
 |---|---|---|---|---|---|
-| 1 | halo ce | campaign co-op | 2 | `cookin` | split screen co-op is in there, everybody wants it |
-| 2 | timesplitters 2 | story co-op, then arcade | 2, then 4 | `next` | same people made it as future perfect, n it has a map maker (list 2) |
-| 3 | serious sam | co-op | 4 | `next` | system link co-op is in there. the engine source of the pc one is public |
-| 4 | the warriors | story co-op | 2 | `next` | |
-| 5 | baldurs gate dark alliance | whole game | 2 | `next` | |
-| 6 | hunter the reckoning | whole game | 4 | `next` | 4 on one screen, like gauntlet |
+| 1 | timesplitters 2 | story co-op, then arcade | 2, then 4 | `next` | same people made it as future perfect, n it has a map maker (list 2) |
+| 2 | serious sam | co-op | 4 | `next` | system link co-op is in there. the engine source of the pc one is public |
+| 3 | the warriors | story co-op | 2 | `next` | |
+| 4 | baldurs gate dark alliance | whole game | 2 | `next` | |
+| 5 | hunter the reckoning | whole game | 4 | `next` | 4 on one screen, like gauntlet |
 
 ### after that: couch co-op that never left the couch
 

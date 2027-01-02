@@ -31,6 +31,10 @@ or a thread of its own. Not for big files. */
 #endif
 
 #define HTTP_PATIENCE 10
+/* (or whoever includes this says what makes it give up at once) */
+#ifndef HTTP_STOPPED
+#define HTTP_STOPPED 0
+#endif
 
 static long http_seconds(void)
 {
@@ -49,14 +53,17 @@ static int http_wait(int line, int writing, long until)
 {
 	fd_set set;
 	struct timeval patience;
+	int there = 0;
 
-	patience.tv_sec = until - http_seconds();
-	patience.tv_usec = 0;
-	if (patience.tv_sec <= 0)
-		return 0;
-	FD_ZERO(&set);
-	FD_SET(line, &set);
-	return HTTP_SELECT(line + 1, writing ? 0 : &set, writing ? &set : 0, 0, &patience) > 0;
+	while (!there && !(HTTP_STOPPED) && until - http_seconds() > 0)
+	{
+		patience.tv_sec = 0;
+		patience.tv_usec = 200000;
+		FD_ZERO(&set);
+		FD_SET(line, &set);
+		there = HTTP_SELECT(line + 1, writing ? 0 : &set, writing ? &set : 0, 0, &patience);
+	}
+	return there > 0;
 }
 
 /* body: 0 for a GET, else what to POST. The answer goes to out as text, cut
