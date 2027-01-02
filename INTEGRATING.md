@@ -105,6 +105,56 @@ game:
 Test lockstep first without a network: two copies of the game from the same
 save, fed the same recorded input, comparing checksums.
 
+## Friends, records and achievements
+
+`client/social.c` (in `online_netplay.cpp` too) talks to xboxhomebrew.store with
+the account the console is linked to: who is playing, friends, invites with a
+room code, match results. `game/online_store.c` is its connection on an Xbox.
+
+- The store must know the game: an entry in its `src/social/games.js` (modes,
+  maps, stats, boards, achievements). The store works out records and
+  achievements itself; the game only reports what happened.
+- `online_store_start`, then `online_store_poll` often, from the thread that has
+  the `online_net` calls. Both may run at once, they share the console's network.
+  Stop the store before the game's own network code (System Link) starts.
+- Nothing of it may reach the simulation of a lockstep game. Report a match once,
+  on every console, with the same seed: two accounts that say the same make the
+  result a sure one.
+- A console that is not linked never opens a connection for this.
+
+What people wear (an avatar with its frame, a color for the name, a title) comes
+only to a game that says it can draw it:
+
+- `social_faces` once after `social_start`, with room for as many pictures as are
+  drawn at the same time and a few more, 2 KB each. Not from the stack, and all
+  zero at first.
+- `social_look_of` a name, `social_face_of` that look, each time it is drawn: the
+  first time gives nothing, a moment later there is the picture. Draw a letter
+  until then, and for those who have none.
+- The picture is DXT1 in the Xbox's own order, 64 x 64: copy it into a texture
+  and it is done. `social_face_draw` is for a game that draws with the CPU.
+- What `social_face_of` gives is good only as long as the lock is held.
+
+Messages and game nights come only to a game that says it can show them:
+
+- `social_messages` once after `social_start` (`online_social_messages` after
+  each `online_store_start`).
+- `unread` is how many wait, `note` the newest of them. `SOCIAL_EVENT_NOTE`
+  comes once for each, and again for those still unread when the game starts.
+- `social_read` when the player has really seen one, not when it arrives: the
+  friend sees "seen" on the website.
+- `social_say` answers, with whatever the game has for typing: a keyboard on the
+  screen, or a few ready lines. Friends only, 400 bytes at most, text in UTF-8.
+  When a restart of the store comes just between sending and its answer, a
+  message can arrive twice.
+- A voice message is only its length here; the website plays it.
+- `plan` has the game nights this player said yes to, from an hour before.
+  `SOCIAL_EVENT_PLAN` comes when one is near, and when it starts.
+- What people write has any letter there is: draw something for those the game's
+  font does not have.
+
+`test/social.test.js` needs the store's folder in `STORE`, and is left out without.
+
 ## A dedicated server
 
 Whoever hosts runs the game; the netplay server only connects people. A game

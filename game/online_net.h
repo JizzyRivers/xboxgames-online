@@ -42,6 +42,9 @@ uint32_t online_net_milliseconds(void *user);
 int online_net_random(void *user, void *buffer, int size);
 void online_net_send(void *user, const np_address *to, const void *data, int size);
 int online_net_receive(void *user, np_address *from, void *buffer, int capacity);
+/* the console's network alone, counted: 0 failed. online_net_start does it itself */
+int online_net_up(void);
+void online_net_down(void);
 /* after online_np_leave */
 void online_net_stop(void);
 

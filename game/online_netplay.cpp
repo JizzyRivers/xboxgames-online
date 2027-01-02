@@ -2190,7 +2190,7 @@ void online_agree_keys(netplay *net, np_peer *peer)
 void online_send_sealed(netplay *net, np_peer *peer, int kind, int size, const np_address *to)
 {
 	int header = to ? DIRECT_HEADER : RELAY_HEADER;
-	uint8_t *packet = online_begin(net, to ? DIRECT : RELAY, header + SEAL_SIZE), *sealed = packet + header;
+	uint8_t *packet = online_begin(net, to ? DIRECT : RELAY, header + SEAL_SIZE), *online_sealed = packet + header;
 	uint8_t nonce[24];
 	uint32_t bits = 0;
 	int index;
@@ -2214,13 +2214,13 @@ void online_send_sealed(netplay *net, np_peer *peer, int kind, int size, const n
 		packet[20] = peer->slot;
 	}
 	net->send_counter++;
-	sealed[0] = (uint8_t)net->slot;
-	sealed[1] = peer->slot;
-	online_put32(sealed + 2, (uint32_t)net->send_counter);
-	online_put32(sealed + 6, (uint32_t)(net->send_counter >> 32));
+	online_sealed[0] = (uint8_t)net->slot;
+	online_sealed[1] = peer->slot;
+	online_put32(online_sealed + 2, (uint32_t)net->send_counter);
+	online_put32(online_sealed + 6, (uint32_t)(net->send_counter >> 32));
 	memset(nonce, 0, sizeof(nonce));
-	memcpy(nonce, sealed + 2, 8);
-	online_crypto_aead_lock(sealed + SEAL_SIZE, sealed + SEAL_AD, peer->send_key, nonce, sealed, SEAL_AD,
+	memcpy(nonce, online_sealed + 2, 8);
+	online_crypto_aead_lock(online_sealed + SEAL_SIZE, online_sealed + SEAL_AD, peer->send_key, nonce, online_sealed, SEAL_AD,
 		net->plain, (size_t)(INNER_HEADER + size));
 	online_transmit(net, to ? to : &net->config.server, header + SEAL_SIZE + INNER_HEADER + size);
 }
@@ -2283,7 +2283,7 @@ int online_already_received(np_peer *peer, uint64_t counter)
 }
 
 /* from is NULL when it came through the relay. Nonzero for an event. */
-int online_receive_sealed(netplay *net, const uint8_t *sealed, int size, const np_address *from, np_event *event)
+int online_receive_sealed(netplay *net, const uint8_t *online_sealed, int size, const np_address *from, np_event *event)
 {
 	uint32_t now = online_now_of(net);
 	uint8_t nonce[24];
@@ -2291,18 +2291,18 @@ int online_receive_sealed(netplay *net, const uint8_t *sealed, int size, const n
 	uint8_t *body = net->plain + INNER_HEADER;
 	int kind;
 
-	if (size < SEAL_SIZE + INNER_HEADER || sealed[1] != net->slot)
+	if (size < SEAL_SIZE + INNER_HEADER || online_sealed[1] != net->slot)
 		return 0;
-	peer = online_find_peer(net, sealed[0]);
+	peer = online_find_peer(net, online_sealed[0]);
 	if (!peer)
 		return 0;
 	memset(nonce, 0, sizeof(nonce));
-	memcpy(nonce, sealed + 2, 8);
+	memcpy(nonce, online_sealed + 2, 8);
 	size -= SEAL_SIZE;
-	if (online_crypto_aead_unlock(net->plain, sealed + SEAL_AD, peer->receive_key, nonce, sealed, SEAL_AD,
-		sealed + SEAL_SIZE, (size_t)size))
+	if (online_crypto_aead_unlock(net->plain, online_sealed + SEAL_AD, peer->receive_key, nonce, online_sealed, SEAL_AD,
+		online_sealed + SEAL_SIZE, (size_t)size))
 		return 0;
-	if (online_already_received(peer, (uint64_t)online_get32(sealed + 6) << 32 | online_get32(sealed + 2)))
+	if (online_already_received(peer, (uint64_t)online_get32(online_sealed + 6) << 32 | online_get32(online_sealed + 2)))
 		return 0;
 
 	kind = net->plain[0];
@@ -2914,6 +2914,1235 @@ void online_np_lockstep_send(np_lockstep *lock)
 			lock->ours[(lock->taken + index) & LOCKSTEP_MASK], (size_t)lock->size);
 	}
 	online_np_send(lock->net, lock->peer, 0, message, LOCKSTEP_HEADER + (int)count * lock->size);
+}
+
+/* ---------- client/link.c */
+
+/* SPDX-License-Identifier: BSD-2-Clause OR CC0-1.0
+
+LINK.C: see link.h and ../LINKING.md */
+
+
+/* no I, O, 0 or 1 */
+static const char online_letters[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+static const char online_digits[] = "0123456789abcdef";
+
+void online_add(crypto_blake2b_ctx *hash, const char *text)
+{
+	online_crypto_blake2b_update(hash, (const uint8_t *)text, strlen(text));
+}
+
+void online_to_hex(char *to, const uint8_t *from, int size)
+{
+	int i;
+
+	for (i = 0; i < size; i++)
+	{
+		to[i * 2] = online_digits[from[i] >> 4];
+		to[i * 2 + 1] = online_digits[from[i] & 15];
+	}
+	to[size * 2] = 0;
+}
+
+int online_all_letters(const char *text, int count)
+{
+	int i;
+
+	for (i = 0; i < count; i++)
+		if (!text[i] || !strchr(online_letters, text[i]))
+			return 0;
+	return 1;
+}
+
+/* strcspn and strspn, which a game may not have */
+int online_link_line(const char *text)
+{
+	int n = 0;
+
+	while (text[n] && text[n] != '\r' && text[n] != '\n')
+		n++;
+	return n;
+}
+
+/* the length of the line without its seal, or 0: not from the store */
+int online_sealed(const link_try *link, const char *text)
+{
+	crypto_blake2b_ctx hash;
+	uint8_t seal[64];
+	char hex[65];
+	int length = online_link_line(text), i, wrong = 0;
+
+	if (length < 66 || length > 400 || text[length - 65] != '\t')
+		return 0;
+	online_crypto_blake2b_init(&hash, 64);
+	online_add(&hash, "xbhs seal\n");
+	online_crypto_blake2b_update(&hash, link->seal, 32);
+	online_crypto_blake2b_update(&hash, (const uint8_t *)text, (size_t)(length - 65));
+	online_crypto_blake2b_final(&hash, seal);
+	online_to_hex(hex, seal, 32);
+	for (i = 0; i < 64; i++)
+		wrong |= hex[i] ^ text[length - 64 + i];
+	return wrong ? 0 : length - 65;
+}
+
+/* 50 of these, the one used last first: the title id of the game it was typed
+in, then 32 UTF-16 letters. Unused ones are zeros */
+int online_link_name(const uint8_t *file, int file_size, char *name, int size)
+{
+	int i, at = 0, spaces = 1;
+	unsigned c;
+
+	name[0] = 0;
+	if (file_size != LINK_NAMES_SIZE)
+		return 0;
+	for (i = 4; i < 68 && at < size - 3; i += 2)
+	{
+		c = file[i] | (unsigned)file[i + 1] << 8;
+		if (!c)
+			break;
+		if (c < ' ' || (c >= 0x7F && c < 0xA0) || c >= 0xD800)
+			continue;	/* not a letter, or half of one */
+		spaces &= c == ' ';
+		if (c < 0x80)
+			name[at++] = (char)c;
+		else if (c < 0x800)
+		{
+			name[at++] = (char)(0xC0 | c >> 6);
+			name[at++] = (char)(0x80 | (c & 63));
+		}
+		else
+		{
+			name[at++] = (char)(0xE0 | c >> 12);
+			name[at++] = (char)(0x80 | (c >> 6 & 63));
+			name[at++] = (char)(0x80 | (c & 63));
+		}
+	}
+	name[spaces ? 0 : at] = 0;
+	return !spaces;
+}
+
+void online_link_ask(link_try *link, uint8_t *random, const uint8_t *store, const char *name, char *text, int size)
+{
+	crypto_blake2b_ctx hash;
+	uint8_t shared[32], mine[32], both[64];
+	int i, at;
+
+	memset(link, 0, sizeof(*link));
+	memcpy(link->secret, random, 32);
+	online_crypto_wipe(random, 32);
+	online_crypto_x25519_public_key(mine, link->secret);
+	online_crypto_x25519(shared, link->secret, store);
+	online_crypto_wipe(link->secret, 32);
+	online_crypto_blake2b_init(&hash, 64);
+	online_add(&hash, "xbhs link\n");
+	online_crypto_blake2b_update(&hash, shared, 32);
+	online_crypto_blake2b_update(&hash, mine, 32);
+	online_crypto_blake2b_update(&hash, store, 32);
+	online_crypto_blake2b_final(&hash, both);
+	for (i = 0; i < 16; i++)
+		link->account_secret[i] = online_letters[both[i] & 31];
+	memcpy(link->seal, both + 32, 32);
+	online_crypto_wipe(shared, 32);
+	online_crypto_wipe(both, 64);
+
+	text[0] = 0;
+	if (size < 68)
+		return;
+	online_to_hex(text, mine, 32);
+	at = 64;
+	text[at++] = '\t';
+	for (i = 0; name[i] && i < 96 && at < size - 1; i++)
+		text[at++] = (unsigned char)name[i] < ' ' ? ' ' : name[i];
+	/* never half a letter */
+	if (name[i] && (name[i] & 0xC0) == 0x80)
+	{
+		while (at > 65 && (text[at - 1] & 0xC0) == 0x80)
+			at--;
+		if (at > 65)
+			at--;
+	}
+	text[at] = 0;
+}
+
+int online_link_answer(link_try *link, const char *text)
+{
+	/* code <TAB> ABCDEF <TAB> 32 hex digits */
+	if (online_sealed(link, text) != 5 + 7 + 32 || memcmp(text, "code\t", 5) || !online_all_letters(text + 5, 6) || text[11] != '\t')
+		return 0;
+	memcpy(link->code, text + 5, 6);
+	link->code[6] = 0;
+	memcpy(link->ticket, text + 12, 32);
+	link->ticket[32] = 0;
+	return 1;
+}
+
+int online_link_poll(link_try *link, const char *text, link_account *account)
+{
+	int length, user;
+
+	if (!strncmp(text, "waiting", 7))
+		return LINK_WAITING;
+	/* linked <TAB> ABCD <TAB> user */
+	length = online_sealed(link, text);
+	user = length - 12;
+	if (user < 1 || user >= (int)sizeof(account->user) || memcmp(text, "linked\t", 7) || !online_all_letters(text + 7, 4) || text[11] != '\t')
+		return LINK_BAD;
+	memset(account, 0, sizeof(*account));
+	memcpy(account->id, text + 7, 4);
+	memcpy(account->secret, link->account_secret, 16);
+	memcpy(account->user, text + 12, (size_t)user);
+	online_crypto_wipe(link, sizeof(*link));
+	return LINK_DONE;
+}
+
+int online_link_write(const link_account *account, char *text, int size)
+{
+	if (size < (int)(5 + 4 + 16 + 7 + strlen(account->user) + 3))
+		return 0;
+	strcpy(text, "key=");
+	strcat(text, account->id);
+	strcat(text, account->secret);
+	strcat(text, "\r\nuser=");
+	strcat(text, account->user);
+	strcat(text, "\r\n");
+	return (int)strlen(text);
+}
+
+int online_link_typed(link_account *account, const char *key)
+{
+	char all[21];
+	int count = 0;
+
+	for (; *key && *key != '\r' && *key != '\n'; key++)
+	{
+		char c = *key >= 'a' && *key <= 'z' ? (char)(*key - 32) : *key;
+
+		if (c == '-' || c == ' ')
+			continue;
+		if (count == 20 || !strchr(online_letters, c))
+			return 0;
+		all[count++] = c;
+	}
+	if (count != 20)
+		return 0;
+	memset(account, 0, sizeof(*account));
+	memcpy(account->id, all, 4);
+	memcpy(account->secret, all + 4, 16);
+	return 1;
+}
+
+int online_link_read(link_account *account, const char *text)
+{
+	link_account found;
+	const char *line, *user = 0;
+	int have = 0;
+
+	memset(&found, 0, sizeof(found));
+	for (line = text; *line;)
+	{
+		if (!strncmp(line, "key=", 4))
+			have = online_link_typed(&found, line + 4);
+		else if (!strncmp(line, "user=", 5))
+			user = line + 5;
+		line += online_link_line(line);
+		while (*line == '\r' || *line == '\n')
+			line++;
+	}
+	if (!have)
+		return 0;
+	if (user)
+	{
+		size_t length = (size_t)online_link_line(user);
+
+		if (length >= sizeof(found.user))
+			length = sizeof(found.user) - 1;
+		memcpy(found.user, user, length);
+	}
+	*account = found;
+	return 1;
+}
+
+void online_link_sign(const link_account *account, const char *what, const char *hash, char signature[65])
+{
+	crypto_blake2b_ctx sum;
+	uint8_t out[64];
+
+	online_crypto_blake2b_init(&sum, 64);
+	online_add(&sum, what);
+	online_add(&sum, "\n");
+	online_add(&sum, account->secret);
+	online_add(&sum, "\n");
+	online_add(&sum, hash);
+	online_crypto_blake2b_final(&sum, out);
+	online_to_hex(signature, out, 32);
+}
+
+const char *online_link_error(const char *text)
+{
+	const char *word;
+
+	if (strncmp(text, "error\t", 6))
+		return 0;
+	word = strchr(text + 6, '\t');
+	return word ? word + 1 : text + 6;
+}
+
+/* ---------- client/social.c */
+
+/* SPDX-License-Identifier: BSD-2-Clause OR CC0-1.0
+
+SOCIAL.C: see social.h and docs/SOCIAL.md of the store */
+
+
+#define SOCIAL_BOX (24 + 16 + SOCIAL_CODE)
+#define SOCIAL_FACE_TEXT 2732          /* a picture in base64 */
+
+enum { SOCIAL_FACE_NONE, SOCIAL_FACE_WANTED, SOCIAL_FACE_MISSING, SOCIAL_FACE_HERE = 0x46414345 };
+
+static const char online_social_digits[] = "0123456789abcdef";
+
+void online_social_hex(char *to, const uint8_t *from, int size)
+{
+	int i;
+
+	for (i = 0; i < size; i++)
+	{
+		to[i * 2] = online_social_digits[from[i] >> 4];
+		to[i * 2 + 1] = online_social_digits[from[i] & 15];
+	}
+	to[size * 2] = 0;
+}
+
+int online_social_unhex(uint8_t *to, const char *from, int size)
+{
+	int i, value = 0;
+
+	for (i = 0; i < size * 2; i++)
+	{
+		const char *at = from[i] ? strchr(online_social_digits, from[i]) : 0;
+
+		if (!at)
+			return 0;
+		value = (value << 4 | (int)(at - online_social_digits)) & 255;
+		if (i & 1)
+			to[i / 2] = (uint8_t)value;
+	}
+	return from[size * 2] == 0;
+}
+
+/* ---------- writing: at is kept below size - 1, and what does not fit is left out */
+
+int online_social_put(char *text, int at, int size, const char *what)
+{
+	while (*what && at < size - 1)
+		text[at++] = *what++;
+	text[at] = 0;
+	return at;
+}
+
+/* no tab or line may get into a field */
+int online_social_put_field(char *text, int at, int size, const char *what)
+{
+	int from = at;
+
+	at = online_social_put(text, at, size, what);
+	for (; from < at; from++)
+		if ((unsigned char)text[from] < ' ')
+			text[from] = ' ';
+	return at;
+}
+
+int online_social_put_number(char *text, int at, int size, uint32_t value)
+{
+	char online_digits[11];
+	int i = 10;
+
+	online_digits[10] = 0;
+	do
+	{
+		online_digits[--i] = (char)('0' + value % 10);
+		value /= 10;
+	} while (value);
+	return online_social_put(text, at, size, online_digits + i);
+}
+
+void online_social_hash(uint8_t out[32], const char *what, const uint8_t *key, int key_size, const char *text, int size)
+{
+	crypto_blake2b_ctx hash;
+	uint8_t all[64];
+
+	online_crypto_blake2b_init(&hash, 64);
+	online_crypto_blake2b_update(&hash, (const uint8_t *)what, strlen(what));
+	online_crypto_blake2b_update(&hash, key, (size_t)key_size);
+	online_crypto_blake2b_update(&hash, (const uint8_t *)text, (size_t)size);
+	online_crypto_blake2b_final(&hash, all);
+	memcpy(out, all, 32);
+	online_crypto_wipe(all, 64);
+}
+
+/* ---------- reading */
+
+/* takes the next field out of a line, and the line's end: the text is cut up */
+char *online_social_field(char **line)
+{
+	char *field = *line, *at = field;
+
+	while (*at && *at != '\t')
+		at++;
+	if (*at)
+		*at++ = 0;
+	*line = at;
+	return field;
+}
+
+/* as much as fits, and no half of a letter in UTF-8 */
+void online_social_copy(char *to, int size, const char *from)
+{
+	int length = (int)strlen(from);
+
+	if (length >= size)
+	{
+		length = size - 1;
+		while (length > 0 && ((unsigned char)from[length] & 0xC0) == 0x80)
+			length--;
+	}
+	memcpy(to, from, (size_t)length);
+	to[length] = 0;
+}
+
+int online_social_number(const char *text)
+{
+	int value = 0, i;
+
+	for (i = 0; i < 9 && text[i] >= '0' && text[i] <= '9'; i++)
+		value = value * 10 + text[i] - '0';
+	return value;
+}
+
+void online_social_tell(social_client *social, int type, const char *name, const char *text, const char *note, int number, int was)
+{
+	social_event *event;
+
+	if (social->event_count == SOCIAL_EVENTS)      /* the oldest is lost */
+	{
+		social->event_first = (social->event_first + 1) % SOCIAL_EVENTS;
+		social->event_count--;
+	}
+	event = &social->events[(social->event_first + social->event_count++) % SOCIAL_EVENTS];
+	event->type = type;
+	online_social_copy(event->name, sizeof(event->name), name);
+	online_social_copy(event->text, sizeof(event->text), text);
+	online_social_copy(event->note, sizeof(event->note), note);
+	event->number = number;
+	event->was = was;
+}
+
+int online_social_queue(social_client *social, const char *line, int size)
+{
+	if (social->queued + size >= SOCIAL_QUEUE)
+		return 0;
+	memcpy(social->queue + social->queued, line, (size_t)size);
+	social->queued += size;
+	social->quick = 1;
+	return 1;
+}
+
+/* ---------- invites: only the friend's console can read the code */
+
+void online_social_box_key(uint8_t key[32], social_client *social, const uint8_t other[32], int ours)
+{
+	uint8_t shared[32], both[64];
+
+	online_crypto_x25519(shared, social->secret, other);
+	memcpy(both, ours ? social->pub : other, 32);
+	memcpy(both + 32, ours ? other : social->pub, 32);
+	online_social_hash(key, "xbhs call\n", shared, 32, (const char *)both, 64);
+	online_crypto_wipe(shared, 32);
+}
+
+int online_social_invite_friend(social_client *social, const social_friend *who, const char *code)
+{
+	uint8_t box[SOCIAL_BOX], key[32];
+	char plain[SOCIAL_CODE], line[16 + SOCIAL_NAME + 64 + SOCIAL_BOX * 2 + 4];
+	int at;
+
+	if (strlen(code) >= SOCIAL_CODE || !social->config.random(social->config.user, box, 24))
+		return 0;
+	memset(plain, 0, sizeof(plain));
+	memcpy(plain, code, strlen(code));
+	online_social_box_key(key, social, who->key, 1);
+	online_crypto_aead_lock(box + 40, box + 24, key, box, 0, 0, (const uint8_t *)plain, SOCIAL_CODE);
+	online_crypto_wipe(key, 32);
+	at = online_social_put(line, 0, sizeof(line), "call\t");
+	at = online_social_put_field(line, at, sizeof(line), who->name);
+	at = online_social_put(line, at, sizeof(line), "\t");
+	online_social_hex(line + at, who->key, 32);
+	at = online_social_put(line, at + 64, sizeof(line), "\t");
+	online_social_hex(line + at, box, SOCIAL_BOX);
+	at = online_social_put(line, at + SOCIAL_BOX * 2, sizeof(line), "\n");
+	return online_social_queue(social, line, at);
+}
+
+void online_social_heard(social_client *social, uint32_t now, char *line)
+{
+	const char *id = online_social_field(&line), *from = online_social_field(&line);
+	char text[24];
+	uint8_t other[32], box[SOCIAL_BOX], key[32];
+	social_invite *call;
+	int i, at;
+
+	online_social_field(&line);     /* the game: always this one */
+	if (strlen(id) != 8)
+		return;
+	for (i = 0; i < 8; i++)
+		if (!strcmp(social->heard[i], id))
+			return;
+	at = online_social_put(text, 0, sizeof(text), "heard\t");
+	at = online_social_put_field(text, at, sizeof(text), id);
+	at = online_social_put(text, at, sizeof(text), "\n");
+	if (social->queued + at >= SOCIAL_QUEUE)
+		return;              /* it comes again */
+	memcpy(social->queue + social->queued, text, (size_t)at);
+	social->queued += at;
+	strcpy(social->heard[social->heard_at], id);
+	social->heard_at = (social->heard_at + 1) % 8;
+
+	if (!online_social_unhex(other, online_social_field(&line), 32) || !online_social_unhex(box, online_social_field(&line), SOCIAL_BOX))
+		return;
+	if (social->invites == SOCIAL_CALLS)
+	{
+		memmove(social->calls, social->calls + 1, sizeof(social->calls[0]) * (SOCIAL_CALLS - 1));
+		social->invites--;
+	}
+	call = &social->calls[social->invites];
+	online_social_box_key(key, social, other, 0);
+	i = online_crypto_aead_unlock((uint8_t *)call->code, box + 24, key, box, 0, 0, box + 40, SOCIAL_CODE);
+	online_crypto_wipe(key, 32);
+	if (i || call->code[SOCIAL_CODE - 1])
+		return;
+	strcpy(call->id, id);
+	online_social_copy(call->from, SOCIAL_NAME, from);
+	call->at = now;
+	social->invites++;
+	online_social_tell(social, SOCIAL_EVENT_CALL, from, "", "", 0, 0);
+}
+
+void online_social_invite_done(social_client *social, const char *id)
+{
+	int i;
+
+	for (i = 0; i < social->invites; i++)
+		if (!strcmp(social->calls[i].id, id))
+		{
+			memmove(&social->calls[i], &social->calls[i + 1], sizeof(social->calls[0]) * (size_t)(social->invites - i - 1));
+			social->invites--;
+			return;
+		}
+}
+
+/* ---------- what people wear */
+
+void online_social_faces(social_client *social, social_face *faces, int count)
+{
+	int i;
+
+	social->faces = faces;
+	social->face_count = count;
+	social->quick = 1;
+	for (i = 0; i < count; i++)
+	{
+		if (faces[i].state != SOCIAL_FACE_HERE)
+			faces[i].state = SOCIAL_FACE_NONE;
+		faces[i].used = faces[i].due = 0;
+	}
+}
+
+const social_look *online_social_look_of(const social_client *social, const char *name)
+{
+	int i;
+
+	for (i = 0; i < social->looked; i++)
+		if (!strcmp(social->looks[i].name, name))
+			return &social->looks[i];
+	return 0;
+}
+
+void online_social_wears(social_client *social, char *line)
+{
+	const char *name = online_social_field(&line), *face = online_social_field(&line), *color = online_social_field(&line), *title = online_social_field(&line);
+	social_look look;
+	uint8_t rgb[3];
+	int i, k;
+
+	memset(&look, 0, sizeof(look));
+	online_social_copy(look.name, SOCIAL_NAME, name);
+	online_social_copy(look.title, sizeof(look.title), title);
+	look.pictured = online_social_unhex(look.face, face, 8);
+	if (online_social_unhex(rgb, color, 3))
+		look.color = 0xFF000000u | (uint32_t)rgb[0] << 16 | (uint32_t)rgb[1] << 8 | rgb[2];
+	for (i = 0; i < social->looked && strcmp(social->looks[i].name, look.name); i++)
+		;
+	if (!look.pictured && !look.color && !look.title[0])
+	{
+		if (i < social->looked)
+			social->looks[i] = social->looks[--social->looked];
+		return;
+	}
+	if (i == SOCIAL_LOOKS)           /* somebody in here is no friend any more */
+	{
+		for (i = 0; i < SOCIAL_LOOKS; i++)
+		{
+			for (k = 0; k < social->count && strcmp(social->friends[k].name, social->looks[i].name); k++)
+				;
+			if (k == social->count && strcmp(social->looks[i].name, social->user))
+				break;
+		}
+		if (i == SOCIAL_LOOKS)
+			return;
+	}
+	else if (i == social->looked)
+		social->looked++;
+	social->looks[i] = look;
+}
+
+const uint8_t *online_social_face_of(social_client *social, const social_look *look, uint32_t now)
+{
+	social_face *face, *oldest = 0;
+	int i;
+
+	if (!look || !look->pictured)
+		return 0;
+	for (i = 0; i < social->face_count; i++)
+	{
+		face = &social->faces[i];
+		if (face->state != SOCIAL_FACE_NONE && !memcmp(face->id, look->face, 8))
+		{
+			face->used = now;
+			return face->state == SOCIAL_FACE_HERE ? face->data : 0;
+		}
+		if (social->waiting == 2 && i == social->face_asked)
+			continue;
+		if (!oldest || (oldest->state != SOCIAL_FACE_NONE && (face->state == SOCIAL_FACE_NONE || now - face->used > now - oldest->used)))
+			oldest = face;
+	}
+	/* (one that is being drawn too stays: with too little room some have none, and nothing is fetched over and over) */
+	if (!oldest || (oldest->state != SOCIAL_FACE_NONE && now - oldest->used < 5000))
+		return 0;
+	oldest->state = SOCIAL_FACE_WANTED;
+	oldest->used = oldest->due = now;
+	memcpy(oldest->id, look->face, 8);
+	return 0;
+}
+
+int online_social_face_request(social_client *social, uint32_t now, char *text, int size, const char **path)
+{
+	int i;
+
+	for (i = 0; i < social->face_count && size > 16; i++)
+		if (social->faces[i].state == SOCIAL_FACE_WANTED && (int32_t)(now - social->faces[i].due) >= 0 && now - social->faces[i].used < 20000)
+		{
+			social->face_asked = i;
+			social->waiting = 2;
+			online_social_hex(text, social->faces[i].id, 8);
+			*path = "/api/social/v1/face";
+			return 16;
+		}
+	return 0;
+}
+
+int online_social_digit(char c)
+{
+	return c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+}
+
+/* anybody on the way may have changed it: only what has the right id is a picture */
+void online_social_face_answer(social_client *social, uint32_t now, int status, const char *text)
+{
+	social_face *face = &social->faces[social->face_asked];
+	uint8_t all[64];
+	int i, k, value, at = 0;
+
+	if (status == 404)
+	{
+		face->state = SOCIAL_FACE_MISSING;
+		return;
+	}
+	face->due = now + 30000;
+	if (status != 200 || strlen(text) != SOCIAL_FACE_TEXT || text[SOCIAL_FACE_TEXT - 1] != '=')
+		return;
+	for (i = 0; i < SOCIAL_FACE_TEXT; i += 4)
+	{
+		for (value = k = 0; k < 4; k++)
+		{
+			int digit = i + k == SOCIAL_FACE_TEXT - 1 ? 0 : online_social_digit(text[i + k]);
+
+			if (digit < 0)
+				return;
+			value = value << 6 | digit;
+		}
+		for (k = 16; k >= 0 && at < SOCIAL_FACE_BYTES; k -= 8)
+			face->data[at++] = (uint8_t)(value >> k);
+	}
+	online_crypto_blake2b(all, 64, face->data, SOCIAL_FACE_BYTES);
+	if (!memcmp(all, face->id, 8))
+		face->state = SOCIAL_FACE_HERE;
+}
+
+/* one pixel, times 3 so that nothing is lost */
+void online_social_face_pixel(const uint8_t *data, int x, int y, int rgb[3])
+{
+	const uint8_t *block = data + (y / 4 * (SOCIAL_FACE / 4) + x / 4) * 8;
+	int one = block[0] | block[1] << 8, two = block[2] | block[3] << 8, pick = block[4 + y % 4] >> x % 4 * 2 & 3;
+	int first = pick == 0 ? 3 : pick == 1 ? 0 : pick == 2 ? 2 : 1;
+
+	rgb[0] += ((one >> 11) * first + (two >> 11) * (3 - first)) * 255 / 31;
+	rgb[1] += ((one >> 5 & 63) * first + (two >> 5 & 63) * (3 - first)) * 255 / 63;
+	rgb[2] += ((one & 31) * first + (two & 31) * (3 - first)) * 255 / 31;
+}
+
+void online_social_face_draw(const uint8_t *data, uint32_t *to, int pitch, int size)
+{
+	int x, y, i, j;
+
+	for (y = 0; y < size; y++)
+		for (x = 0; x < size; x++)
+		{
+			int left = x * SOCIAL_FACE / size, right = (x + 1) * SOCIAL_FACE / size, top = y * SOCIAL_FACE / size, low = (y + 1) * SOCIAL_FACE / size;
+			int rgb[3] = { 0, 0, 0 }, count = (right - left) * (low - top) * 3;
+
+			for (j = top; j < low; j++)
+				for (i = left; i < right; i++)
+					online_social_face_pixel(data, i, j, rgb);
+			to[y * pitch + x] = 0xFF000000u | (uint32_t)(rgb[0] / count) << 16 | (uint32_t)(rgb[1] / count) << 8 | (uint32_t)(rgb[2] / count);
+		}
+}
+
+/* ---------- the talk with the store */
+
+int online_social_start(social_client *social, const social_config *config, const link_account *account, uint32_t now)
+{
+	memset(social, 0, sizeof(*social));
+	social->config = *config;
+	if (!account->id[0])
+	{
+		social->state = SOCIAL_NOT_LINKED;
+		return 0;
+	}
+	if (!config->random(config->user, social->secret, 32))
+		return 0;
+	online_crypto_x25519_public_key(social->pub, social->secret);
+	social->account = *account;
+	online_social_copy(social->user, sizeof(social->user), account->user);
+	social->state = SOCIAL_CONNECTING;
+	social->due = now;
+	return 1;
+}
+
+int online_social_seal(char *text, int at, int size, const char *what, const uint8_t *key, int key_size, int length)
+{
+	uint8_t seal[32];
+
+	if (at + 72 > size)
+		return 0;
+	online_social_hash(seal, what, key, key_size, text, length);
+	at = online_social_put(text, at, size, "seal\t");
+	online_social_hex(text + at, seal, 32);
+	return online_social_put(text, at + 64, size, "\n");
+}
+
+int online_social_request(social_client *social, uint32_t now, char *text, int size, const char **path)
+{
+	int at = 0;
+	uint8_t random[16], key[17];
+
+	if ((social->state != SOCIAL_CONNECTING && social->state != SOCIAL_ON) || social->waiting)
+		return 0;
+	if ((int32_t)(now - social->due) < 0 && !(social->quick && !social->failures && now - social->last >= 1000))
+		return social->state == SOCIAL_ON && !social->failures ? online_social_face_request(social, now, text, size, path) : 0;
+	if (social->state == SOCIAL_CONNECTING)
+	{
+		if (!social->config.random(social->config.user, random, 16))
+			return 0;
+		online_social_hex(social->nonce, random, 16);
+		at = online_social_put(text, at, size, "hello\t");
+		at = online_social_put(text, at, size, social->account.id);
+		at = online_social_put(text, at, size, "\t");
+		at = online_social_put(text, at, size, social->nonce);
+		at = online_social_put(text, at, size, "\t");
+		if (at + 200 > size)
+			return 0;
+		online_social_hex(text + at, social->pub, 32);
+		at = online_social_put(text, at + 64, size, "\t");
+		at = online_social_put(text, at, size, social->config.game);
+		at = online_social_put(text, at, size, "\t");
+		at = online_social_put_field(text, at, size, social->config.version);
+		memcpy(key, social->account.secret, 16);
+		key[16] = '\n';
+		text[at] = '\n';
+		at = online_social_seal(text, at + 1, size, "xbhs hello\n", key, 17, at);
+		*path = "/api/social/v1/hello";
+	}
+	else
+	{
+		/* the same number again gets the same answer: so it has to say the same */
+		if (!social->sent)
+		{
+			social->number++;
+			social->sent = social->queued ? social->queued : -1;
+		}
+		social->quick = 0;
+		at = online_social_put(text, at, size, social->id);
+		at = online_social_put(text, at, size, "\t");
+		at = online_social_put_number(text, at, size, social->number);
+		at = online_social_put(text, at, size, social->said == SOCIAL_PLAYING ? "\nat\tplaying\t" : social->said == SOCIAL_LOBBY ? "\nat\tlobby\t" : "\nat\tmenu\t");
+		at = online_social_put_field(text, at, size, social->text);
+		at = online_social_put(text, at, size, social->open ? "\t1\n" : "\t0\n");
+		if (social->mail)
+			at = online_social_put(text, at, size, "mail\n");
+		if (social->faces)
+			at = online_social_put(text, at, size, "looks\n");
+		if (social->sent > 0)
+		{
+			if (at + social->sent + 80 > size)
+				return 0;
+			memcpy(text + at, social->queue, (size_t)social->sent);
+			at += social->sent;
+		}
+		text[at] = 0;
+		at = online_social_seal(text, at, size, "xbhs up\n", social->session, 32, at);
+		*path = "/api/social/v1/turn";
+	}
+	social->waiting = at ? 1 : 0;
+	return at;
+}
+
+/* the length without the seal's line, or 0 */
+int online_social_opened(const uint8_t *key, const char *text)
+{
+	uint8_t seal[32], theirs[32];
+	char hex[65];
+	int length = (int)strlen(text), i, wrong = 0;
+
+	if (length < 72 || length >= SOCIAL_TEXT || text[length - 1] != '\n')
+		return 0;
+	length -= 70;
+	if (memcmp(text + length, "seal\t", 5) || text[length - 1] != '\n')
+		return 0;
+	memcpy(hex, text + length + 5, 64);
+	hex[64] = 0;
+	if (!online_social_unhex(theirs, hex, 32))
+		return 0;
+	online_social_hash(seal, "xbhs down\n", key, 32, text, length);
+	for (i = 0; i < 32; i++)
+		wrong |= seal[i] ^ theirs[i];
+	return wrong ? 0 : length;
+}
+
+void online_social_fail(social_client *social, uint32_t now, uint32_t least)
+{
+	uint32_t wait = 2000u << (social->failures < 5 ? social->failures : 5);
+
+	social->failures++;
+	social->due = now + (wait > least ? wait : least);
+}
+
+int online_social_welcome(social_client *social, const char *text)
+{
+	char id[17], nonce[33];
+	uint8_t key[128];
+	int at;
+
+	/* session TAB 16 hex TAB 32 hex TAB name */
+	if (strncmp(text, "session\t", 8) || strlen(text) < 60 || text[24] != '\t' || text[57] != '\t')
+		return 0;
+	memcpy(id, text + 8, 16);
+	memcpy(nonce, text + 25, 32);
+	id[16] = nonce[32] = 0;
+	at = online_social_put((char *)key, 0, sizeof(key), social->account.secret);
+	at = online_social_put((char *)key, at, sizeof(key), "\n");
+	at = online_social_put((char *)key, at, sizeof(key), social->nonce);
+	at = online_social_put((char *)key, at, sizeof(key), "\n");
+	at = online_social_put((char *)key, at, sizeof(key), nonce);
+	online_social_hash(social->session, "xbhs social\n", key, at, "", 0);
+	online_crypto_wipe(key, sizeof(key));
+	at = online_social_opened(social->session, text);
+	if (!at || at - 59 >= (int)sizeof(social->user))
+		return 0;
+	memcpy(social->user, text + 58, (size_t)(at - 59));
+	social->user[at - 59] = 0;
+	strcpy(social->id, id);
+	social->number = 0;
+	social->looked = 0;              /* it says all of them again */
+	social->sent = 0;                /* what was on its way goes again: the store knows a match that comes twice */
+	return 1;
+}
+
+void online_social_noted(social_client *social, char *line)
+{
+	social_note *note = &social->note[social->notes];
+	const char *kind;
+	int i;
+
+	if (social->notes == SOCIAL_NOTES)
+		return;
+	memset(note, 0, sizeof(*note));
+	note->id = online_social_number(online_social_field(&line));
+	online_social_copy(note->from, SOCIAL_NAME, online_social_field(&line));
+	kind = online_social_field(&line);
+	if (!strcmp(kind, "voice"))
+		note->seconds = online_social_number(line) > 0 ? online_social_number(line) : 1;
+	else
+		online_social_copy(note->text, SOCIAL_NOTE, online_social_field(&line));
+	/* read here, and the store had not heard of it yet */
+	for (i = 0; i < 4; i++)
+		if (note->id <= social->read[i].id && !strcmp(note->from, social->read[i].name))
+		{
+			if (social->unread > 0)
+				social->unread--;
+			return;
+		}
+	social->notes++;
+	if (note->id > social->noted)
+	{
+		social->noted = note->id;
+		online_social_tell(social, SOCIAL_EVENT_NOTE, note->from, note->text, "", note->id, note->seconds);
+	}
+}
+
+void online_social_planned(social_client *social, char *line, const social_plan *old, int olds)
+{
+	social_plan *plan = &social->plan[social->plans];
+	int i;
+
+	if (social->plans == SOCIAL_PLANS)
+		return;
+	online_social_copy(plan->id, sizeof(plan->id), online_social_field(&line));
+	online_social_copy(plan->title, sizeof(plan->title), online_social_field(&line));
+	plan->minutes = online_social_number(online_social_field(&line));
+	online_social_copy(plan->game, sizeof(plan->game), online_social_field(&line));
+	social->plans++;
+	for (i = 0; i < olds; i++)
+		if (!strcmp(old[i].id, plan->id) && (plan->minutes || !old[i].minutes))
+			return;
+	online_social_tell(social, SOCIAL_EVENT_PLAN, plan->id, plan->title, plan->game, plan->minutes, 0);
+}
+
+void online_social_line(social_client *social, uint32_t now, char *line, char old[][SOCIAL_NAME], int olds, const social_plan *plan, int plans)
+{
+	const char *word = online_social_field(&line), *a, *b, *c, *online_d;
+	int i;
+
+	if (!strcmp(word, "friend"))
+	{
+		social_friend *f = &social->friends[social->count];
+
+		if (social->count == SOCIAL_FRIENDS)
+			return;
+		memset(f, 0, sizeof(*f));
+		online_social_copy(f->name, SOCIAL_NAME, online_social_field(&line));
+		f->online = online_social_number(online_social_field(&line));
+		online_social_copy(f->game, sizeof(f->game), online_social_field(&line));
+		a = online_social_field(&line);
+		f->state = !strcmp(a, "playing") ? SOCIAL_PLAYING : !strcmp(a, "lobby") ? SOCIAL_LOBBY : SOCIAL_MENU;
+		online_social_copy(f->text, sizeof(f->text), online_social_field(&line));
+		f->open = online_social_number(online_social_field(&line));
+		if (f->online && !online_social_unhex(f->key, online_social_field(&line), 32))
+			f->online = SOCIAL_AWAY;
+		social->count++;
+	}
+	else if (!strcmp(word, "asks"))
+	{
+		if (social->asked == SOCIAL_ASKS)
+			return;
+		a = online_social_field(&line);
+		online_social_copy(social->asks[social->asked], SOCIAL_NAME, a);
+		for (i = 0; i < olds; i++)
+			if (!strcmp(old[i], social->asks[social->asked]))
+				break;
+		if (i == olds)
+			online_social_tell(social, SOCIAL_EVENT_ASKED, a, "", "", 0, 0);
+		social->asked++;
+	}
+	else if (!strcmp(word, "call"))
+		online_social_heard(social, now, line);
+	else if (!strcmp(word, "more"))
+		social->more = online_social_number(line);
+	else if (!strcmp(word, "done"))
+	{
+		a = online_social_field(&line);
+		b = online_social_field(&line);
+		online_social_tell(social, SOCIAL_EVENT_DONE, b, a, online_social_field(&line), 0, 0);
+	}
+	else if (!strcmp(word, "error"))
+	{
+		a = online_social_field(&line);
+		online_social_tell(social, SOCIAL_EVENT_ERROR, a, online_social_field(&line), "", 0, 0);
+	}
+	else if (!strcmp(word, "counted"))
+	{
+		a = online_social_field(&line);
+		if (online_social_number(online_social_field(&line)))
+			online_social_tell(social, SOCIAL_EVENT_COUNTED, a, "", "", 0, 0);
+	}
+	else if (!strcmp(word, "best"))
+	{
+		a = online_social_field(&line);
+		b = online_social_field(&line);
+		c = online_social_field(&line);
+		online_social_tell(social, SOCIAL_EVENT_BEST, a, "", b, online_social_number(c), online_social_number(online_social_field(&line)));
+	}
+	else if (!strcmp(word, "won"))
+	{
+		a = online_social_field(&line);
+		b = online_social_field(&line);
+		c = online_social_field(&line);
+		online_d = online_social_field(&line);
+		online_social_tell(social, SOCIAL_EVENT_AWARD, a, b, c, online_social_number(online_d), 0);
+	}
+	else if (!strcmp(word, "unread"))
+		social->unread = online_social_number(line);
+	else if (!strcmp(word, "note"))
+		online_social_noted(social, line);
+	else if (!strcmp(word, "event"))
+		online_social_planned(social, line, plan, plans);
+	else if (!strcmp(word, "look"))
+		online_social_wears(social, line);
+	else if (!strcmp(word, "met"))
+		online_social_tell(social, SOCIAL_EVENT_MET, online_social_field(&line), "", "", 0, 0);
+}
+
+void online_social_lines(social_client *social, uint32_t now, const char *text, int length)
+{
+	char line[600], old[SOCIAL_ASKS][SOCIAL_NAME];
+	social_plan plan[SOCIAL_PLANS];
+	int olds = social->asked, plans = social->plans, at = 0, size;
+
+	memcpy(old, social->asks, sizeof(old));
+	memcpy(plan, social->plan, sizeof(plan));
+	social->count = social->more = social->asked = 0;
+	social->unread = social->notes = social->plans = 0;
+	while (at < length)
+	{
+		for (size = 0; text[at + size] != '\n'; size++)
+			;
+		if (size < (int)sizeof(line))
+		{
+			memcpy(line, text + at, (size_t)size);
+			line[size] = 0;
+			online_social_line(social, now, line, old, olds, plan, plans);
+		}
+		at += size + 1;
+	}
+}
+
+void online_social_answer(social_client *social, uint32_t now, int status, const char *text)
+{
+	int length, i;
+
+	if (!social->waiting)
+		return;
+	if (social->waiting == 2)
+	{
+		social->waiting = 0;
+		online_social_face_answer(social, now, status, text);
+		return;
+	}
+	social->waiting = 0;
+	social->last = now;
+	for (i = social->invites - 1; i >= 0; i--)
+		if (now - social->calls[i].at > 5 * 60000)
+			online_social_invite_done(social, social->calls[i].id);
+	if (status == 200 && social->state == SOCIAL_CONNECTING && online_social_welcome(social, text))
+	{
+		social->state = SOCIAL_ON;
+		social->failures = 0;
+		social->due = now;
+		return;
+	}
+	if (status == 200 && social->state == SOCIAL_ON && (length = online_social_opened(social->session, text)) != 0
+		&& !strncmp(text, "ok\t", 3) && (uint32_t)online_social_number(text + 3) == social->number)
+	{
+		if (social->sent > 0)
+		{
+			social->queued -= social->sent;
+			memmove(social->queue, social->queue + social->sent, (size_t)social->queued);
+		}
+		social->sent = 0;
+		social->failures = 0;
+		social->due = now + (social->said == SOCIAL_PLAYING ? 30000 : 15000);
+		social->quick = social->queued > 0;
+		online_social_lines(social, now, text, length);
+		return;
+	}
+	/* errors are not sealed: they can only make it try again, or later */
+	if (!strncmp(text, "error\tsession\t", 14) || !strncmp(text, "error\told\t", 10))
+	{
+		social->state = SOCIAL_CONNECTING;
+		online_social_fail(social, now, 0);
+	}
+	else if (!strncmp(text, "error\taccount\t", 14) && social->state == SOCIAL_CONNECTING)
+		social->state = SOCIAL_NOT_LINKED;
+	else if (!strncmp(text, "error\taccount\t", 14))
+	{
+		social->state = SOCIAL_CONNECTING;
+		social->due = now;
+	}
+	else if (!strncmp(text, "error\tgame\t", 11))
+		social->state = SOCIAL_REFUSED;
+	else
+		online_social_fail(social, now, status ? 30000 : 0);
+	if (social->failures > 2)        /* nobody knows any more who is there */
+		social->count = social->more = 0;
+}
+
+int online_social_next(social_client *social, social_event *event)
+{
+	if (!social->event_count)
+		return 0;
+	*event = social->events[social->event_first];
+	social->event_first = (social->event_first + 1) % SOCIAL_EVENTS;
+	social->event_count--;
+	return 1;
+}
+
+/* ---------- what the game says */
+
+void online_social_at(social_client *social, int state, const char *text, int open)
+{
+	char clean[sizeof(social->text)];
+
+	online_social_copy(clean, sizeof(clean), text);
+	if (state == social->said && open == social->open && !strcmp(clean, social->text))
+		return;
+	social->said = state;
+	social->open = open;
+	strcpy(social->text, clean);
+	social->quick = 1;
+}
+
+void online_social_soon(social_client *social, uint32_t when)
+{
+	if (!social->failures && social->state == SOCIAL_ON && (int32_t)(social->due - when) > 0 && when - social->last >= 4000)
+		social->due = when;
+}
+
+int online_social_friend_word(social_client *social, const char *word, const char *name)
+{
+	char line[48];
+	int at = online_social_put(line, 0, sizeof(line), word);
+
+	at = online_social_put(line, at, sizeof(line), "\t");
+	at = online_social_put_field(line, at, sizeof(line), name);
+	at = online_social_put(line, at, sizeof(line), "\n");
+	if (at >= (int)sizeof(line) - 1)
+		return 0;
+	return online_social_queue(social, line, at);
+}
+
+void online_social_messages(social_client *social)
+{
+	social->mail = 1;
+	social->quick = 1;
+}
+
+int online_social_say(social_client *social, const char *name, const char *text)
+{
+	char line[8 + SOCIAL_NAME + SOCIAL_SAY];
+	int at, i;
+
+	for (i = 0; text[i] && (unsigned char)text[i] <= ' '; i++)
+		;
+	if (!text[i] || strlen(text) > SOCIAL_SAY || strlen(name) >= SOCIAL_NAME)
+		return 0;
+	at = online_social_put(line, 0, sizeof(line), "say\t");
+	at = online_social_put_field(line, at, sizeof(line), name);
+	at = online_social_put(line, at, sizeof(line), "\t");
+	at = online_social_put_field(line, at, sizeof(line), text);
+	at = online_social_put(line, at, sizeof(line), "\n");
+	return online_social_queue(social, line, at);
+}
+
+int online_social_read(social_client *social, const social_note *note)
+{
+	char line[8 + SOCIAL_NAME + 12], name[SOCIAL_NAME];
+	int id = note->id, at, i, left = 0;
+
+	online_social_copy(name, sizeof(name), note->from);         /* (it may be one of those that move) */
+	at = online_social_put(line, 0, sizeof(line), "read\t");
+	at = online_social_put_field(line, at, sizeof(line), name);
+	at = online_social_put(line, at, sizeof(line), "\t");
+	at = online_social_put_number(line, at, sizeof(line), (uint32_t)id);
+	at = online_social_put(line, at, sizeof(line), "\n");
+	if (!online_social_queue(social, line, at))
+		return 0;
+	strcpy(social->read[social->read_at].name, name);
+	social->read[social->read_at].id = id;
+	social->read_at = (social->read_at + 1) % 4;
+	for (i = 0; i < social->notes; i++)
+	{
+		if (social->note[i].id <= id && !strcmp(social->note[i].from, name))
+			continue;
+		if (left != i)
+			social->note[left] = social->note[i];
+		left++;
+	}
+	social->unread -= social->notes - left;
+	if (social->unread < left)
+		social->unread = left;
+	social->notes = left;
+	return 1;
+}
+
+void online_social_match_id(char id[33], const void *shared, int size)
+{
+	uint8_t hash[32];
+
+	online_social_hash(hash, "xbhs match\n", (const uint8_t *)shared, size, "", 0);
+	online_social_hex(id, hash, 16);
+}
+
+int online_social_match(social_client *social, const char *id, const char *mode, const char *map, int won, int seconds, int slot, const char *const *rows, int count)
+{
+	char line[1024];
+	int at, i;
+
+	at = online_social_put(line, 0, sizeof(line), "match\t");
+	at = online_social_put(line, at, sizeof(line), id);
+	at = online_social_put(line, at, sizeof(line), "\t");
+	at = online_social_put(line, at, sizeof(line), mode);
+	at = online_social_put(line, at, sizeof(line), "\t");
+	at = online_social_put(line, at, sizeof(line), map);
+	at = online_social_put(line, at, sizeof(line), won ? "\t1\t" : "\t0\t");
+	at = online_social_put_number(line, at, sizeof(line), seconds > 0 ? (uint32_t)seconds : 0);
+	at = online_social_put(line, at, sizeof(line), "\t");
+	at = online_social_put_number(line, at, sizeof(line), (uint32_t)slot);
+	at = online_social_put(line, at, sizeof(line), "\n");
+	for (i = 0; i < count; i++)
+	{
+		if (!rows[i] || !rows[i][0])
+			continue;
+		at = online_social_put(line, at, sizeof(line), "row\t");
+		at = online_social_put_number(line, at, sizeof(line), (uint32_t)i);
+		at = online_social_put(line, at, sizeof(line), "\t");
+		at = online_social_put_field(line, at, sizeof(line), rows[i]);
+		at = online_social_put(line, at, sizeof(line), "\n");
+	}
+	if (at >= (int)sizeof(line) - 1)
+		return 0;
+	return online_social_queue(social, line, at);
+}
+
+void online_social_bye(social_client *social)
+{
+	if (social->queued + 5 < SOCIAL_QUEUE)
+	{
+		memcpy(social->queue + social->queued, "bye\n", 4);
+		social->queued += 4;
+	}
+	social->failures = 0;
+	social->waiting = 0;
+	social->last -= 1000;
+	social->quick = 1;
 }
 
 }

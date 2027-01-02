@@ -38,13 +38,23 @@ static int all_letters(const char *text, int count)
 	return 1;
 }
 
+/* strcspn and strspn, which a game may not have */
+static int link_line(const char *text)
+{
+	int n = 0;
+
+	while (text[n] && text[n] != '\r' && text[n] != '\n')
+		n++;
+	return n;
+}
+
 /* the length of the line without its seal, or 0: not from the store */
 static int sealed(const link_try *link, const char *text)
 {
 	crypto_blake2b_ctx hash;
 	uint8_t seal[64];
 	char hex[65];
-	int length = (int)strcspn(text, "\r\n"), i, wrong = 0;
+	int length = link_line(text), i, wrong = 0;
 
 	if (length < 66 || length > 400 || text[length - 65] != '\t')
 		return 0;
@@ -212,19 +222,21 @@ int link_read(link_account *account, const char *text)
 	int have = 0;
 
 	memset(&found, 0, sizeof(found));
-	for (line = text; *line; line += strspn(line, "\r\n"))
+	for (line = text; *line;)
 	{
 		if (!strncmp(line, "key=", 4))
 			have = link_typed(&found, line + 4);
 		else if (!strncmp(line, "user=", 5))
 			user = line + 5;
-		line += strcspn(line, "\r\n");
+		line += link_line(line);
+		while (*line == '\r' || *line == '\n')
+			line++;
 	}
 	if (!have)
 		return 0;
 	if (user)
 	{
-		size_t length = strcspn(user, "\r\n");
+		size_t length = (size_t)link_line(user);
 
 		if (length >= sizeof(found.user))
 			length = sizeof(found.user) - 1;

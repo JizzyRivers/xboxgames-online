@@ -10,6 +10,7 @@ the idea: somebody decomps a game, we bolt this on, two xboxes on two different 
 |---|---|
 | `client/` | the c library. room codes, encryption, direct connection, relay fallback, lockstep |
 | `client/link.c` | link an xbox to an xboxhomebrew.store account once, every game uses it |
+| `client/social.c` | friends, invites, whos playin what, records n achievements, messages n game nights, thru that same account |
 | `game/` | same library squished into one file for the xbox sdk's own ancient compiler, plus the xbox socket stuff n direct play |
 | `server/` | the relay. one node file, no npm install, no dependencies |
 | `test/` | real clients beating on real servers over a bad network. runs on every push |
